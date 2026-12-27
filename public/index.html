@@ -976,8 +976,10 @@
     }
 
     .react-bar {
-      display: inline-flex;
+      display: flex;
+      flex-wrap: wrap;
       gap: 0.3rem;
+      align-items: center;
     }
     .react-btn {
       width: 34px;
@@ -990,6 +992,15 @@
       place-items: center;
       cursor: pointer;
       transition: background-color 120ms ease, transform 90ms ease;
+    }
+    .react-btn.word {
+      width: auto;
+      padding: 0 0.58rem;
+      font-family: 'IBM Plex Mono', monospace;
+      font-size: 0.7rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      color: var(--ink);
     }
     .react-btn:hover { background: var(--bg); }
     .react-btn:active { transform: scale(0.92); }
@@ -1014,6 +1025,22 @@
       text-shadow: 0 8px 18px rgba(0, 0, 0, 0.22);
       will-change: transform;
       animation: reactWiggle 0.44s ease-in-out 2;
+    }
+    .float-react-word {
+      font-family: 'Bricolage Grotesque', system-ui, sans-serif;
+      font-size: clamp(2.4rem, 11vw, 3.8rem);
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      line-height: 1;
+      color: #fff;
+      background: #1c1917;
+      border: 3px solid #d94826;
+      padding: 0.38rem 1rem;
+      border-radius: 16px;
+      box-shadow: 0 8px 0 rgba(217, 72, 38, 0.85), 0 14px 28px rgba(0, 0, 0, 0.28);
+      will-change: transform;
+      animation: reactWiggle 0.42s ease-in-out 2;
+      white-space: nowrap;
     }
     .float-react-label {
       background: rgba(28, 25, 23, 0.92);
@@ -1358,6 +1385,14 @@
           <button type="button" class="react-btn" data-emoji="😱" aria-label="Shock">😱</button>
           <button type="button" class="react-btn" data-emoji="👏" aria-label="Clap">👏</button>
           <button type="button" class="react-btn" data-emoji="💀" aria-label="Skull">💀</button>
+          <button type="button" class="react-btn word" data-emoji="LOL">LOL</button>
+          <button type="button" class="react-btn word" data-emoji="LMAO">LMAO</button>
+          <button type="button" class="react-btn word" data-emoji="HAHA">HAHA</button>
+          <button type="button" class="react-btn word" data-emoji="SUS">SUS</button>
+          <button type="button" class="react-btn word" data-emoji="RIP">RIP</button>
+          <button type="button" class="react-btn word" data-emoji="NO CAP">NO CAP</button>
+          <button type="button" class="react-btn word" data-emoji="BRO">BRO</button>
+          <button type="button" class="react-btn word" data-emoji="GG">GG</button>
         </div>
       </div>
 
@@ -1926,11 +1961,13 @@
       const active = document.querySelectorAll('.float-react');
       if (active.length >= 3) active[0].remove();
 
+      const val = String(r.emoji || '🔥');
+      const isWord = /^[A-Z0-9 ]{2,10}$/.test(val);
       const el = document.createElement('div');
       el.className = 'float-react';
       const emo = document.createElement('div');
-      emo.className = 'float-react-emoji';
-      emo.textContent = r.emoji || '🔥';
+      emo.className = isWord ? 'float-react-word' : 'float-react-emoji';
+      emo.textContent = val;
       const lbl = document.createElement('div');
       lbl.className = 'float-react-label';
       lbl.textContent = `${r.avatar || ''} ${r.from || ''}`.trim();
@@ -1939,19 +1976,21 @@
       document.body.appendChild(el);
       setTimeout(() => el.remove(), 1650);
 
-      // 3 smaller trailing echo emojis bursting around the hero emoji
-      const spreads = [-105, 0, 108];
-      spreads.forEach((dx, i) => {
-        const echo = document.createElement('div');
-        echo.className = 'float-react-echo';
-        echo.textContent = r.emoji || '🔥';
-        echo.style.left = `calc(50% + ${dx * 0.4}px)`;
-        echo.style.setProperty('--dx', `${dx}px`);
-        echo.style.setProperty('--rot', `${(i % 2 === 0 ? -1 : 1) * (10 + i * 5)}deg`);
-        echo.style.animationDelay = `${i * 55}ms`;
-        document.body.appendChild(echo);
-        setTimeout(() => echo.remove(), 1500 + i * 55);
-      });
+      // Only spawn smaller echo bursts for emojis (word stamps read cleaner solo!)
+      if (!isWord) {
+        const spreads = [-105, 0, 108];
+        spreads.forEach((dx, i) => {
+          const echo = document.createElement('div');
+          echo.className = 'float-react-echo';
+          echo.textContent = val;
+          echo.style.left = `calc(50% + ${dx * 0.4}px)`;
+          echo.style.setProperty('--dx', `${dx}px`);
+          echo.style.setProperty('--rot', `${(i % 2 === 0 ? -1 : 1) * (10 + i * 5)}deg`);
+          echo.style.animationDelay = `${i * 55}ms`;
+          document.body.appendChild(echo);
+          setTimeout(() => echo.remove(), 1500 + i * 55);
+        });
+      }
       if (soundOn) playTone('join');
       haptic(14);
     }
