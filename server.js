@@ -1239,6 +1239,17 @@ const STATS = {
   categoryCounts: Object.create(null),
   deckCounts: Object.create(null),
 };
+let statsDirty = false;
+let statsLoaded = false;
+let statsInFlight = false;
+let statsBase = {
+  startedAt: Date.now(),
+  pageViews: 0,
+  roomsCreated: 0,
+  roundsDealt: 0,
+  categoryCounts: Object.create(null),
+  deckCounts: Object.create(null),
+};
 function recordDeckPlay(pack, isNewRoom = false) {
   if (isNewRoom) STATS.roomsCreated += 1;
   STATS.roundsDealt += 1;
@@ -1246,32 +1257,122 @@ function recordDeckPlay(pack, isNewRoom = false) {
   const deck = String(pack?.id || cat);
   STATS.categoryCounts[cat] = (STATS.categoryCounts[cat] || 0) + 1;
   STATS.deckCounts[deck] = (STATS.deckCounts[deck] || 0) + 1;
+  statsDirty = true;
+}
+function getMergedStats() {
+  const mergeMap = (a, b) => {
+    const out = Object.create(null);
+    for (const [k, v] of Object.entries(a || {})) out[k] = (out[k] || 0) + Number(v || 0);
+    for (const [k, v] of Object.entries(b || {})) out[k] = (out[k] || 0) + Number(v || 0);
+    return out;
+  };
+  return {
+    startedAt: Math.min(statsBase.startedAt || STATS.startedAt, STATS.startedAt),
+    pageViews: (statsBase.pageViews || 0) + STATS.pageViews,
+    roomsCreated: (statsBase.roomsCreated || 0) + STATS.roomsCreated,
+    roundsDealt: (statsBase.roundsDealt || 0) + STATS.roundsDealt,
+    categoryCounts: mergeMap(statsBase.categoryCounts, STATS.categoryCounts),
+    deckCounts: mergeMap(statsBase.deckCounts, STATS.deckCounts),
+  };
 }
 function getStatsSnapshot() {
   let liveConnections = 0;
   for (const set of sseClients.values()) liveConnections += set.size;
   let activePlayersInRooms = 0;
   for (const r of rooms.values()) activePlayersInRooms += (r.players || []).filter(Boolean).length;
+  const m = getMergedStats();
   const sortObj = (obj, limit = 10) => Object.entries(obj)
     .sort((a, b) => b[1] - a[1])
     .slice(0, limit)
     .map(([key, count]) => ({ key, count }));
   return {
-    startedAt: new Date(STATS.startedAt).toISOString(),
+    startedAt: new Date(m.startedAt).toISOString(),
     uptimeMinutes: Math.max(0, Math.round((Date.now() - STATS.startedAt) / 60000)),
+    persisted: statsLoaded,
     activeRooms: rooms.size,
     activePlayersInRooms,
     liveConnections,
-    pageViews: STATS.pageViews,
-    roomsCreated: STATS.roomsCreated,
-    roundsDealt: STATS.roundsDealt,
-    topCategories: sortObj(STATS.categoryCounts, 12),
-    topDecks: sortObj(STATS.deckCounts, 12),
+    pageViews: m.pageViews,
+    roomsCreated: m.roomsCreated,
+    roundsDealt: m.roundsDealt,
+    topCategories: sortObj(m.categoryCounts, 12),
+    topDecks: sortObj(m.deckCounts, 12),
     analyticsConfigured: {
       ga4: Boolean(GA_MEASUREMENT_ID),
       cloudflare: Boolean(CF_ANALYTICS_TOKEN),
     },
   };
+}
+async function loadGlobalStats() {
+  if (statsLoaded) return;
+  try {
+    const tok = await getFsToken();
+    if (!tok) return;
+    const url = `https://firestore.googleapis.com/v1/projects/${FS_PROJECT}/databases/${FS_DB}/documents/stats/global`;
+    const r = await fetch(url, {
+      headers: { Authorization: `Bearer ${tok}` },
+      signal: AbortSignal.timeout(4500),
+    });
+    if (r.status === 404) {
+      statsLoaded = true;
+      return;
+    }
+    if (!r.ok) return;
+    const doc = await r.json();
+    const raw = doc?.fields?.payload?.stringValue;
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      statsBase = {
+        startedAt: Number(parsed.startedAt) || STATS.startedAt,
+        pageViews: Number(parsed.pageViews) || 0,
+        roomsCreated: Number(parsed.roomsCreated) || 0,
+        roundsDealt: Number(parsed.roundsDealt) || 0,
+        categoryCounts: parsed.categoryCounts && typeof parsed.categoryCounts === 'object' ? parsed.categoryCounts : Object.create(null),
+        deckCounts: parsed.deckCounts && typeof parsed.deckCounts === 'object' ? parsed.deckCounts : Object.create(null),
+      };
+    }
+    statsLoaded = true;
+  } catch (e) {
+    logEvent('WARNING', 'stats_load_error', { err: e.message });
+  }
+}
+async function flushGlobalStats(force = false) {
+  if (statsInFlight || (!statsDirty && !force)) return;
+  statsInFlight = true;
+  try {
+    if (!statsLoaded) await loadGlobalStats();
+    const tok = await getFsToken();
+    if (!tok) return;
+    const merged = getMergedStats();
+    const url = `https://firestore.googleapis.com/v1/projects/${FS_PROJECT}/databases/${FS_DB}/documents/stats/global`;
+    const r = await fetch(url, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fields: {
+          payload: { stringValue: JSON.stringify(merged) },
+          updatedAtMs: { integerValue: String(Date.now()) },
+        },
+      }),
+      signal: AbortSignal.timeout(4500),
+    });
+    if (r.ok) {
+      // Promote merged totals into base and reset deltas so repeated flushes stay idempotent
+      statsBase = merged;
+      STATS.pageViews = 0;
+      STATS.roomsCreated = 0;
+      STATS.roundsDealt = 0;
+      STATS.categoryCounts = Object.create(null);
+      STATS.deckCounts = Object.create(null);
+      statsDirty = false;
+    } else {
+      logEvent('WARNING', 'stats_flush_failed', { status: r.status });
+    }
+  } catch (e) {
+    logEvent('WARNING', 'stats_flush_error', { err: e.message });
+  } finally {
+    statsInFlight = false;
+  }
 }
 
 // --- Zero-dependency Firestore persistence (no-cost Starter Tier DB: puzzles-cloud-db) ---
@@ -2458,6 +2559,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (pathname === '/api/stats' && req.method === 'GET') {
+    if (!statsLoaded) await loadGlobalStats();
     return sendJson(res, 200, getStatsSnapshot());
   }
 
@@ -2943,6 +3045,7 @@ const server = http.createServer(async (req, res) => {
 
   if (pathname === '/' || pathname === '/index.html') {
     STATS.pageViews += 1;
+    statsDirty = true;
     let html = indexHtml;
     if (GA_MEASUREMENT_ID || CF_ANALYTICS_TOKEN) {
       const tags = [];
@@ -2964,6 +3067,14 @@ const server = http.createServer(async (req, res) => {
   res.end('Table not found.');
 });
 
+setInterval(() => { flushGlobalStats(); }, 60 * 1000).unref();
+const gracefulFlush = () => {
+  flushGlobalStats().finally(() => process.exit(0));
+};
+process.once('SIGTERM', gracefulFlush);
+process.once('SIGINT', gracefulFlush);
+
 server.listen(PORT, HOST, () => {
   console.log(`puzzles table party (up to 8 players) ready at http://localhost:${PORT}`);
+  loadGlobalStats().catch(() => {});
 });
