@@ -1655,7 +1655,30 @@
         } else {
           bannerText.textContent = activeP.isBot ? `${activeP.name} thinking...` : `${activeP.name}'s turn`;
         }
+        // Drive bot moves via a real HTTP request so Cloud Run CPU throttling can never stall them!
+        if (activeP && activeP.isBot && (mySlot === 0 || isHost)) {
+          const botKey = `${r.code}:${r.round}:${r.turn}`;
+          if (window._lastBotKey !== botKey) {
+            window._lastBotKey = botKey;
+            const targetRound = r.round;
+            const targetTurn = r.turn;
+            const targetCode = r.code;
+            setTimeout(async () => {
+              if (!currentRoom || currentRoom.code !== targetCode || currentRoom.status !== 'playing' || currentRoom.round !== targetRound || currentRoom.turn !== targetTurn) return;
+              try {
+                const res = await fetch(`/api/rooms/${targetCode}/bot-move`, {
+                  method: 'POST', headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ expectedRound: targetRound, expectedTurn: targetTurn }),
+                });
+                if (res.ok) { const d = await res.json(); if (d.room) applyRoom(d.room); }
+              } catch {}
+            }, 1300);
+          }
+        } else {
+          window._lastBotKey = '';
+        }
       } else if (r.status === 'finished') {
+        window._lastBotKey = '';
         if (r.winners.length === 1) {
           const w = r.players[r.winners[0]];
           const iWon = r.winners[0] === mySlot || isLocal;

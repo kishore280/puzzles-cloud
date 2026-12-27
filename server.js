@@ -260,10 +260,15 @@ async function buildLiveSciencePack({ deckKey, usedKeys = new Set() }) {
       ?item wdt:P31 wd:Q7802; rdfs:label ?l.
       FILTER(LANG(?l)="en" && STRLEN(?l)>=5 && STRLEN(?l)<=16 && !CONTAINS(LCASE(?l),"bread") && !CONTAINS(LCASE(?l)," "))
       OPTIONAL { ?item schema:description ?d. FILTER(LANG(?d)="en") }
-    } LIMIT 100`;
+    } LIMIT 120`;
+    const skipBread = /^(festival|castellano|plain|toast|crown|round|sweet|white|brown|black|gold|ring|roll|loaf|bun|flat|soft|hard|cake|pie|tart|rusk|papad|naan|roti|dosa|idli|chapati|paratha|poori|bhatura|chama|sarna|bread)$/i;
+    const cleanBread = (s) => {
+      const t = titleCase(s.trim());
+      return skipBread.test(t) ? '' : t;
+    };
     [rightRaw, wrongRaw] = await Promise.all([
       fetchWikidataTerms('cheeses', cheeseQuery, (s) => titleCase(s.trim())),
-      fetchWikidataTerms('breads', breadQuery, (s) => titleCase(s.trim())),
+      fetchWikidataTerms('breads_v2', breadQuery, cleanBread),
     ]);
     rightRaw = rightRaw.map((x) => ({ ...x, note: x.note ? `Cheese · ${x.note}` : 'Real cheese' }));
     wrongRaw = wrongRaw.map((x) => ({ ...x, note: x.note ? `Bread · ${x.note}` : 'Real bread' }));
@@ -1301,6 +1306,27 @@ function bumpVersion(room) {
   persistRoom(room);
 }
 
+function performBotMove(room) {
+  if (room.botHandle) { clearTimeout(room.botHandle); room.botHandle = null; }
+  if (room.status !== 'playing') return { ok: true, skipped: true };
+  const active = room.players[room.turn];
+  if (!active || !active.isBot || !active.alive) return { ok: true, skipped: true };
+  const unpicked = room.options.filter((o) => o.pickedBy === null);
+  if (!unpicked.length) return { ok: true, skipped: true };
+  const safePool = unpicked.filter((o) => o.correct);
+  const bombPool = unpicked.filter((o) => !o.correct);
+  // Human-like odds: ~74% pick safe when available, ~26% fall for a bomb
+  let pickOpt;
+  if (safePool.length > 0 && (bombPool.length === 0 || crypto.randomInt(0, 100) < 74)) {
+    pickOpt = safePool[crypto.randomInt(0, safePool.length)];
+  } else if (bombPool.length > 0) {
+    pickOpt = bombPool[crypto.randomInt(0, bombPool.length)];
+  } else {
+    pickOpt = unpicked[crypto.randomInt(0, unpicked.length)];
+  }
+  return applyPick(room, room.turn, pickOpt.id);
+}
+
 function scheduleBotMove(room) {
   if (room.botHandle) { clearTimeout(room.botHandle); room.botHandle = null; }
   if (room.status !== 'playing') return;
@@ -1309,24 +1335,11 @@ function scheduleBotMove(room) {
 
   const scheduledRound = room.round;
   const scheduledTurn = room.turn;
-  const delayMs = 1100 + crypto.randomInt(0, 1100);
+  const delayMs = 1200 + crypto.randomInt(0, 900);
   room.botHandle = setTimeout(() => {
     room.botHandle = null;
     if (room.status !== 'playing' || room.round !== scheduledRound || room.turn !== scheduledTurn) return;
-    const unpicked = room.options.filter((o) => o.pickedBy === null);
-    if (!unpicked.length) return;
-    const safePool = unpicked.filter((o) => o.correct);
-    const bombPool = unpicked.filter((o) => !o.correct);
-    // Human-like odds: ~74% pick safe when available, ~26% fall for a bomb
-    let pickOpt;
-    if (safePool.length > 0 && (bombPool.length === 0 || crypto.randomInt(0, 100) < 74)) {
-      pickOpt = safePool[crypto.randomInt(0, safePool.length)];
-    } else if (bombPool.length > 0) {
-      pickOpt = bombPool[crypto.randomInt(0, bombPool.length)];
-    } else {
-      pickOpt = unpicked[crypto.randomInt(0, unpicked.length)];
-    }
-    applyPick(room, room.turn, pickOpt.id);
+    performBotMove(room);
   }, delayMs);
 }
 
@@ -1406,6 +1419,7 @@ function handleElimination(room, slot, reasonText) {
     room.status = 'finished';
     room.turnDeadline = null;
     if (room.timeoutHandle) { clearTimeout(room.timeoutHandle); room.timeoutHandle = null; }
+    if (room.botHandle) { clearTimeout(room.botHandle); room.botHandle = null; }
     if (alive.length === 1) {
       const winnerSlot = alive[0];
       room.winners = [winnerSlot];
@@ -1647,12 +1661,26 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 201, { code, slot: 0, playerToken: token, localMode, vsBot, room: serializeRoom(room) });
   }
 
-  const roomMatch = pathname.match(/^\/api\/rooms\/([A-Z]{4,6})(?:\/(join|add-bot|start|pick|rematch|react|leave|events))?$/i);
+  const roomMatch = pathname.match(/^\/api\/rooms\/([A-Z]{4,6})(?:\/(join|add-bot|bot-move|start|pick|rematch|react|leave|events))?$/i);
   if (roomMatch) {
     const code = roomMatch[1].toUpperCase();
     const action = roomMatch[2] || '';
     const room = await getRoomAsync(code);
     if (!room) return sendJson(res, 404, { error: 'Room not found or expired.' });
+
+    if (action === 'bot-move' && req.method === 'POST') {
+      let body;
+      try { body = await readJsonBody(req); } catch (e) { return sendJson(res, 400, { error: e.message }); }
+      if (room.status !== 'playing') return sendJson(res, 200, { ok: true, room: serializeRoom(room) });
+      if (body.expectedRound !== undefined && Number(body.expectedRound) !== room.round) {
+        return sendJson(res, 200, { ok: true, stale: true, room: serializeRoom(room) });
+      }
+      if (body.expectedTurn !== undefined && Number(body.expectedTurn) !== room.turn) {
+        return sendJson(res, 200, { ok: true, stale: true, room: serializeRoom(room) });
+      }
+      performBotMove(room);
+      return sendJson(res, 200, { ok: true, room: serializeRoom(room) });
+    }
 
     if (action === '' && req.method === 'GET') {
       const token = url.searchParams.get('token') || '';
