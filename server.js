@@ -284,6 +284,130 @@ async function buildLiveSciencePack({ deckKey, usedKeys = new Set() }) {
   };
 }
 
+// --- 100% Live Chennai Cafes (Geofabrik Postpass SQL over OpenStreetMap, free & no API key) ---
+const CAFE_DECKS = [
+  { key: 'chennai_vs_blr', label: 'Chennai or Bengaluru?', prompt: 'Pick the REAL Chennai cafes (dodge the Bengaluru ones!)' },
+  { key: 'central_chennai', label: 'Central & West Chennai', prompt: 'Pick cafes in Anna Nagar, Nungambakkam, T. Nagar, Alwarpet or Kilpauk' },
+  { key: 'south_chennai', label: 'South Chennai Cafes', prompt: 'Pick cafes in Adyar, Besant Nagar, Guindy, Velachery or Mylapore' },
+];
+
+const CHENNAI_AREAS = [
+  { name: 'Anna Nagar', zone: 'central', lat: 13.0850, lon: 80.2101 },
+  { name: 'Kilpauk', zone: 'central', lat: 13.0827, lon: 80.2400 },
+  { name: 'Nungambakkam', zone: 'central', lat: 13.0569, lon: 80.2425 },
+  { name: 'T. Nagar', zone: 'central', lat: 13.0418, lon: 80.2341 },
+  { name: 'Alwarpet', zone: 'central', lat: 13.0335, lon: 80.2500 },
+  { name: 'Mylapore', zone: 'south', lat: 13.0368, lon: 80.2676 },
+  { name: 'Adyar', zone: 'south', lat: 13.0012, lon: 80.2565 },
+  { name: 'Besant Nagar', zone: 'south', lat: 13.0002, lon: 80.2668 },
+  { name: 'Guindy', zone: 'south', lat: 13.0067, lon: 80.2206 },
+  { name: 'Velachery', zone: 'south', lat: 12.9815, lon: 80.2180 },
+];
+
+const cafeCache = new Map();
+
+function haversineKm(lat1, lon1, lat2, lon2) {
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((lat1 * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180) * Math.sin(dLon / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function cleanCafeName(raw) {
+  const s = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (s.length < 3 || s.length > 36) return null;
+  if (/^(cafe coffee day|cafe caffee day|ccd|starbucks|aavin|aavin parlour|tea shop|coffee shop|tea time|tea boy|cafeteria|coffee|chai|bakery|recreation centre|fnf smoke shop)$/i.test(s)) return null;
+  if (/^[0-9\W]+$/.test(s)) return null;
+  return s;
+}
+
+async function fetchPostpassCafes(cityKey, bbox) {
+  const cached = cafeCache.get(cityKey);
+  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.items;
+
+  const [minLon, minLat, maxLon, maxLat] = bbox;
+  const sql = `SELECT tags->>'name' AS name, geom FROM postpass_point WHERE tags ? 'name' AND (tags->>'amenity'='cafe' OR tags->>'cuisine' ILIKE '%coffee%' OR (tags->>'amenity' IN ('restaurant','fast_food','bakery','ice_cream') AND tags->>'name' ~* '(cafe|coffee|brew|roast|chai|bistro)')) AND ST_Within(geom, ST_MakeEnvelope(${minLon},${minLat},${maxLon},${maxLat},4326)) LIMIT 450`;
+  const res = await fetch('https://postpass.geofabrik.de/api/0.2/interpreter', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
+    body: 'data=' + encodeURIComponent(sql),
+    signal: AbortSignal.timeout(9000),
+  });
+  if (!res.ok) throw new Error(`Cafe lookup failed (${res.status})`);
+  const data = await res.json();
+  const seen = new Set();
+  const items = [];
+  for (const f of data.features || []) {
+    const name = cleanCafeName(f.properties?.name);
+    if (!name || !f.geometry?.coordinates) continue;
+    const nk = normalizeKey(name);
+    if (!nk || seen.has(nk)) continue;
+    const [lon, lat] = f.geometry.coordinates;
+    if (cityKey === 'chennai') {
+      let best = null;
+      let bestD = 999;
+      for (const a of CHENNAI_AREAS) {
+        const d = haversineKm(lat, lon, a.lat, a.lon);
+        if (d < bestD) { bestD = d; best = a; }
+      }
+      if (!best || bestD > 2.6) continue;
+      seen.add(nk);
+      items.push({ text: name, area: best.name, zone: best.zone, note: `${best.name} (${bestD.toFixed(1)}km)`, normKey: nk });
+    } else {
+      seen.add(nk);
+      items.push({ text: name, area: 'Bengaluru', zone: 'blr', note: 'Bengaluru cafe', normKey: nk });
+    }
+  }
+  if (items.length > 0) cafeCache.set(cityKey, { ts: Date.now(), items });
+  return items;
+}
+
+async function buildLiveCafePack({ deckKey, usedKeys = new Set() }) {
+  const chosen = CAFE_DECKS.find((d) => d.key === deckKey) || CAFE_DECKS[crypto.randomInt(0, CAFE_DECKS.length)];
+  const chennai = await fetchPostpassCafes('chennai', [80.14, 12.88, 80.29, 13.14]);
+  let rightRaw = [];
+  let wrongRaw = [];
+
+  if (chosen.key === 'chennai_vs_blr') {
+    const blr = await fetchPostpassCafes('bengaluru', [77.52, 12.88, 77.72, 13.06]);
+    rightRaw = chennai;
+    const chKeys = new Set(chennai.map((x) => x.normKey));
+    wrongRaw = blr.filter((x) => !chKeys.has(x.normKey));
+  } else if (chosen.key === 'central_chennai') {
+    rightRaw = chennai.filter((x) => x.zone === 'central');
+    wrongRaw = chennai.filter((x) => x.zone === 'south');
+  } else {
+    rightRaw = chennai.filter((x) => x.zone === 'south');
+    wrongRaw = chennai.filter((x) => x.zone === 'central');
+  }
+
+  const freshRight = rightRaw.filter((x) => !usedKeys.has(x.normKey));
+  const pickedRight = shuffle(freshRight.length >= 12 ? freshRight : rightRaw).slice(0, 12);
+  const rightSet = new Set(pickedRight.map((x) => x.normKey));
+  const wrongPool = wrongRaw.filter((x) => !rightSet.has(x.normKey));
+  const freshWrong = wrongPool.filter((x) => !usedKeys.has(x.normKey));
+  const pickedWrong = shuffle(freshWrong.length >= 6 ? freshWrong : wrongPool).slice(0, 6);
+
+  if (pickedRight.length < 12 || pickedWrong.length < 6) {
+    throw new Error('Could not load enough live Chennai cafes right now. Try again!');
+  }
+
+  return {
+    id: `cafes:${chosen.key}`,
+    category: 'cafes',
+    groupKey: 'cafes',
+    subjectName: chosen.key,
+    emoji: '☕',
+    title: chosen.label,
+    prompt: chosen.prompt,
+    correct: pickedRight,
+    wrong: pickedWrong,
+  };
+}
+
 const songCache = new Map();
 const movieCache = new Map();
 const qidCache = new Map();
@@ -842,6 +966,7 @@ const server = http.createServer(async (req, res) => {
         key, label: g.label, emoji: g.emoji, artists: g.artists,
       })),
       science: SCIENCE_DECKS.map((d) => ({ key: d.key, label: d.label, prompt: d.prompt })),
+      cafes: CAFE_DECKS.map((d) => ({ key: d.key, label: d.label, prompt: d.prompt })),
     });
   }
 
@@ -857,6 +982,10 @@ const server = http.createServer(async (req, res) => {
     try {
       if (body.category === 'custom') {
         pack = buildCustomPack(body.custom || {});
+      } else if (body.category === 'cafes') {
+        pack = await buildLiveCafePack({
+          deckKey: body.subject === '__random__' ? null : body.subject,
+        });
       } else if (body.category === 'science') {
         pack = await buildLiveSciencePack({
           deckKey: body.subject === '__random__' ? null : body.subject,
@@ -1142,7 +1271,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       const mode = body.mode || 'next';
-      const targetCat = body.category && ['movie', 'song', 'science'].includes(body.category) ? body.category : room.pack.category;
+      const targetCat = body.category && ['movie', 'song', 'science', 'cafes'].includes(body.category) ? body.category : room.pack.category;
       const targetGroup = body.groupKey || (targetCat === room.pack.category ? room.pack.groupKey : null);
       const caller = room.players[slot];
 
@@ -1153,7 +1282,10 @@ const server = http.createServer(async (req, res) => {
 
       let nextPack;
       try {
-        if (targetCat === 'science') {
+        if (targetCat === 'cafes') {
+          const nextDeck = mode === 'same' && room.pack.category === 'cafes' ? room.pack.subjectName : null;
+          nextPack = await buildLiveCafePack({ deckKey: nextDeck, usedKeys: room.usedKeys });
+        } else if (targetCat === 'science') {
           const nextDeck = mode === 'same' && room.pack.category === 'science' ? room.pack.subjectName : null;
           nextPack = await buildLiveSciencePack({ deckKey: nextDeck, usedKeys: room.usedKeys });
         } else if (mode === 'same' && targetCat === room.pack.category && room.pack.subjectName) {

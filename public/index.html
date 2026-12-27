@@ -1003,6 +1003,10 @@
               <span class="deck-head"><svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M10 2v7.31L4.6 18.6A2 2 0 0 0 6.3 21.5h11.4a2 2 0 0 0 1.7-2.9L14 9.31V2"/><path d="M8.5 2h7"/><path d="M7 16h10"/></svg>Science &amp; Med</span>
               <small>Muscle or Dino, Drug or Pokémon</small>
             </button>
+            <button type="button" class="deck-item" data-cat="cafes" data-group="cafes">
+              <span class="deck-head"><svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M17 8h1a4 4 0 1 1 0 8h-1"/><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/><path d="M6 2v3"/><path d="M10 2v3"/><path d="M14 2v3"/></svg>Chennai Cafes</span>
+              <small>Anna Nagar, Guindy, Adyar, BLR</small>
+            </button>
             <button type="button" class="deck-item" data-cat="custom" data-group="custom">
               <span class="deck-head"><svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>Custom Deck</span>
               <small>Write your own list</small>
@@ -1133,6 +1137,7 @@
           <button type="button" class="chip" data-cat="song" data-group="tamil_songs">Tamil Songs</button>
           <button type="button" class="chip" data-cat="song" data-group="hindi_songs">Hindi Songs</button>
           <button type="button" class="chip" data-cat="science" data-group="science">Science &amp; Med</button>
+          <button type="button" class="chip" data-cat="cafes" data-group="cafes">Chennai Cafes</button>
         </div>
       </div>
       <div class="err" id="gameError" aria-live="polite"></div>
@@ -1393,9 +1398,10 @@
     function renderSubjects() {
       const isCustom = activeCat === 'custom';
       const isScience = activeCat === 'science';
+      const isCafes = activeCat === 'cafes';
       subjectWrap.classList.toggle('hidden', isCustom);
       customWrap.classList.toggle('hidden', !isCustom);
-      customSubjectInput.classList.toggle('hidden', isScience);
+      customSubjectInput.classList.toggle('hidden', isScience || isCafes);
       if (isCustom) return;
 
       subjectChips.innerHTML = '';
@@ -1406,8 +1412,9 @@
       randBtn.addEventListener('click', () => { selectedSubject = '__random__'; customSubjectInput.value = ''; renderSubjects(); });
       subjectChips.appendChild(randBtn);
 
-      if (isScience) {
-        (catalog.science || []).forEach((d) => {
+      if (isScience || isCafes) {
+        const deckList = isCafes ? (catalog.cafes || []) : (catalog.science || []);
+        deckList.forEach((d) => {
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className = 'chip' + (selectedSubject === d.key ? ' selected' : '');
@@ -1751,8 +1758,10 @@
       const sameBtn = document.getElementById('sameBtn');
       nextBtn.disabled = locked;
       sameBtn.disabled = locked;
-      nextBtn.textContent = locked ? 'Dealing...' : (r.category === 'science' ? 'Next round (new topic)' : 'Next round (new star)');
-      sameBtn.textContent = r.category === 'science' ? 'Same topic (fresh)' : 'Same star (fresh)';
+      const isTopic = r.category === 'science' || r.category === 'cafes';
+      const topicWord = r.category === 'cafes' ? 'area' : 'topic';
+      nextBtn.textContent = locked ? 'Dealing...' : (isTopic ? `Next round (new ${topicWord})` : 'Next round (new star)');
+      sameBtn.textContent = isTopic ? `Same ${topicWord} (fresh)` : 'Same star (fresh)';
       sameBtn.classList.toggle('hidden', !r.subjectName);
       Array.from(quickDeckRow.querySelectorAll('button')).forEach((b) => { b.disabled = locked; });
     }
