@@ -1100,6 +1100,125 @@ async function buildLiveDrinksPack({ deckKey, usedKeys = new Set() }) {
   };
 }
 
+// --- Live Wikidata: Dead or Alive? (Famous Actors & Icons) ---
+const ALIVE_DECKS = [
+  {
+    key: 'indian_alive',
+    label: 'Indian Legends',
+    prompt: 'Pick the stars who are STILL ALIVE (dodge the deceased!)',
+    countryClause: '?p wdt:P27 wd:Q668 .',
+    minBirth: 1928,
+    maxBirthAlive: 1968,
+    maxBirthDead: 1988,
+    minDeath: 2010,
+    minLinksAlive: 14,
+    minLinksDead: 12,
+  },
+  {
+    key: 'global_alive',
+    label: 'Global Icons',
+    prompt: 'Pick the global icons who are STILL ALIVE (dodge the deceased!)',
+    countryClause: 'VALUES ?occ { wd:Q33999 wd:Q177220 } ?p wdt:P106 ?occ .',
+    minBirth: 1928,
+    maxBirthAlive: 1965,
+    maxBirthDead: 1985,
+    minDeath: 2012,
+    minLinksAlive: 75,
+    minLinksDead: 55,
+  },
+];
+const alivePoolCache = new Map();
+
+async function fetchAlivePool(deck, isDead) {
+  const cacheKey = `${deck.key}:${isDead ? 'dead' : 'alive'}`;
+  const cached = alivePoolCache.get(cacheKey);
+  if (cached && Date.now() < cached.exp) return cached.data;
+
+  const isGlobal = deck.key === 'global_alive';
+  const baseWhere = isGlobal
+    ? `?p wdt:P31 wd:Q5 ; ${deck.countryClause} wdt:P569 ?birth ; wikibase:sitelinks ?sitelinks .`
+    : `?p wdt:P31 wd:Q5 ; wdt:P106 wd:Q33999 ; ${deck.countryClause} wdt:P569 ?birth ; wikibase:sitelinks ?sitelinks .`;
+
+  const sparql = isDead
+    ? `SELECT ?p ?pLabel ?birthYear ?deathYear ?sitelinks WHERE {
+        ${baseWhere}
+        ?p wdt:P570 ?death .
+        FILTER(YEAR(?birth) >= ${deck.minBirth} && YEAR(?birth) <= ${deck.maxBirthDead} && YEAR(?death) >= ${deck.minDeath} && ?sitelinks >= ${deck.minLinksDead})
+        BIND(YEAR(?birth) AS ?birthYear)
+        BIND(YEAR(?death) AS ?deathYear)
+        SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+      } ORDER BY DESC(?sitelinks) LIMIT 90`
+    : `SELECT ?p ?pLabel ?birthYear ?sitelinks WHERE {
+        ${baseWhere}
+        FILTER(YEAR(?birth) >= ${deck.minBirth} && YEAR(?birth) <= ${deck.maxBirthAlive} && ?sitelinks >= ${deck.minLinksAlive})
+        FILTER NOT EXISTS { ?p wdt:P570 ?death }
+        BIND(YEAR(?birth) AS ?birthYear)
+        SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+      } ORDER BY DESC(?sitelinks) LIMIT 90`;
+
+  const url = `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`;
+  const r = await fetchWithResilience(url, {
+    headers: { Accept: 'application/sparql-results+json', 'User-Agent': WIKI_USER_AGENT },
+  }, { timeoutMs: 12000, retries: 2 });
+  if (!r.ok) throw new Error(`Wikidata alive/dead HTTP ${r.status}`);
+  const d = await r.json();
+  const seen = new Set();
+  const items = [];
+  for (const b of d?.results?.bindings || []) {
+    const rawName = cleanText(b.pLabel?.value || '', 52);
+    if (!rawName || /^Q\d+$/.test(rawName) || rawName.length < 3) continue;
+    const nk = normalizeKey(rawName);
+    if (!nk || seen.has(nk)) continue;
+    seen.add(nk);
+    const by = b.birthYear?.value || '';
+    const dy = b.deathYear?.value || '';
+    items.push({
+      text: rawName,
+      normKey: nk,
+      note: isDead
+        ? `Passed away${by && dy ? ` (${by}–${dy})` : dy ? ` (${dy})` : ''}`
+        : `Alive${by ? ` (b. ${by})` : ''}`,
+    });
+  }
+  if (items.length < 12) throw new Error(`Not enough ${deck.label} entries found right now.`);
+  alivePoolCache.set(cacheKey, { data: items, exp: Date.now() + CACHE_TTL_MS });
+  return items;
+}
+
+async function buildLiveAlivePack({ deckKey, usedKeys = new Set() }) {
+  const chosen = ALIVE_DECKS.find((d) => d.key === deckKey) || ALIVE_DECKS[crypto.randomInt(0, ALIVE_DECKS.length)];
+  const [alivePool, deadPool] = await Promise.all([
+    fetchAlivePool(chosen, false),
+    fetchAlivePool(chosen, true),
+  ]);
+
+  const deadKeys = new Set(deadPool.map((x) => x.normKey));
+  const cleanAlive = alivePool.filter((x) => !deadKeys.has(x.normKey));
+  const freshAlive = cleanAlive.filter((x) => !usedKeys.has(x.normKey));
+  const pickedRight = shuffle(freshAlive.length >= 12 ? freshAlive : cleanAlive).slice(0, 12);
+
+  const rightKeys = new Set(pickedRight.map((x) => x.normKey));
+  const cleanDead = deadPool.filter((x) => !rightKeys.has(x.normKey));
+  const freshDead = cleanDead.filter((x) => !usedKeys.has(x.normKey));
+  const pickedWrong = shuffle(freshDead.length >= 6 ? freshDead : cleanDead).slice(0, 6);
+
+  if (pickedRight.length < 12 || pickedWrong.length < 6) {
+    throw new Error('Could not gather enough celebrities right now. Try again!');
+  }
+
+  return {
+    id: `alive:${chosen.key}`,
+    category: 'alive',
+    groupKey: 'alive',
+    subjectName: chosen.key,
+    emoji: '⏳',
+    title: `Dead or Alive: ${chosen.label}`,
+    prompt: chosen.prompt,
+    correct: pickedRight,
+    wrong: pickedWrong,
+  };
+}
+
 const songCache = new Map();
 const movieCache = new Map();
 const qidCache = new Map();
@@ -1348,7 +1467,7 @@ async function fetchSingleWikiThumb(rawQuery, cat, hint) {
   if (cat === 'ipl') {
     return (await fetchWikiSearchThumb(`${q} cricketer`)) || (await fetchWikiSummaryThumb(q));
   }
-  if (cat === 'celebs') {
+  if (cat === 'celebs' || cat === 'alive') {
     return (await fetchWikiSearchThumb(`${q} actor`)) || (await fetchWikiSummaryThumb(q));
   }
   return (await fetchWikiSummaryThumb(q)) || (await fetchWikiSearchThumb(q));
@@ -2309,6 +2428,7 @@ const server = http.createServer(async (req, res) => {
       ipl: IPL_TEAMS.map((t) => ({ key: t.key, label: t.label })),
       metro: METRO_LINES.map((l) => ({ key: l.key, label: l.label })),
       drinks: DRINK_DECKS.map((d) => ({ key: d.key, label: d.label, prompt: d.prompt })),
+      alive: ALIVE_DECKS.map((d) => ({ key: d.key, label: d.label, prompt: d.prompt })),
     });
   }
 
@@ -2326,6 +2446,10 @@ const server = http.createServer(async (req, res) => {
     try {
       if (body.category === 'custom') {
         pack = buildCustomPack(body.custom || {});
+      } else if (body.category === 'alive') {
+        pack = await buildLiveAlivePack({
+          deckKey: body.subject === '__random__' ? null : body.subject,
+        });
       } else if (body.category === 'drinks') {
         pack = await buildLiveDrinksPack({
           deckKey: body.subject === '__random__' ? null : body.subject,
@@ -2674,7 +2798,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       const mode = body.mode || 'next';
-      const targetCat = body.category && ['movie', 'song', 'science', 'cafes', 'celebs', 'ipl', 'metro', 'drinks'].includes(body.category) ? body.category : room.pack.category;
+      const targetCat = body.category && ['movie', 'song', 'science', 'cafes', 'celebs', 'ipl', 'metro', 'drinks', 'alive'].includes(body.category) ? body.category : room.pack.category;
       const targetGroup = body.groupKey || (targetCat === room.pack.category ? room.pack.groupKey : null);
       const caller = room.players[slot];
 
@@ -2685,7 +2809,10 @@ const server = http.createServer(async (req, res) => {
 
       let nextPack;
       try {
-        if (targetCat === 'drinks') {
+        if (targetCat === 'alive') {
+          const nextDeck = mode === 'same' && room.pack.category === 'alive' ? room.pack.subjectName : null;
+          nextPack = await buildLiveAlivePack({ deckKey: nextDeck, usedKeys: room.usedKeys });
+        } else if (targetCat === 'drinks') {
           const nextDeck = mode === 'same' && room.pack.category === 'drinks' ? room.pack.subjectName : null;
           nextPack = await buildLiveDrinksPack({ deckKey: nextDeck, usedKeys: room.usedKeys });
         } else if (targetCat === 'ipl') {
