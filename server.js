@@ -149,6 +149,7 @@ const SCIENCE_DECKS = [
   { key: 'muscle_or_dino', label: 'Muscle or Dinosaur?', prompt: 'Pick the REAL muscles (dodge the dinosaurs!)' },
   { key: 'drug_or_pokemon', label: 'Medicine or Pokémon?', prompt: 'Pick the REAL medicines (dodge the Pokémon!)' },
   { key: 'bone_or_dino', label: 'Bone or Dinosaur?', prompt: 'Pick the REAL bones (dodge the dinosaurs!)' },
+  { key: 'cheese_or_bread', label: 'Cheese or Bread?', prompt: 'Pick the REAL cheeses (dodge the breads!)' },
 ];
 
 const scienceCache = new Map(); // key -> { ts, items: [{ text, note, normKey }] }
@@ -249,6 +250,23 @@ async function buildLiveSciencePack({ deckKey, usedKeys = new Set() }) {
       fetchLivePokemon(),
     ]);
     rightRaw = rightRaw.map((x) => ({ ...x, note: x.note ? `Medicine · ${x.note}` : 'Real medicine' }));
+  } else if (chosen.key === 'cheese_or_bread') {
+    const cheeseQuery = `SELECT DISTINCT ?l ?d WHERE {
+      ?item wdt:P31 wd:Q10943; rdfs:label ?l.
+      FILTER(LANG(?l)="en" && STRLEN(?l)>=5 && STRLEN(?l)<=16 && !CONTAINS(LCASE(?l),"cheese") && !CONTAINS(LCASE(?l),"pdo") && !CONTAINS(LCASE(?l),"pat") && !CONTAINS(LCASE(?l)," "))
+      OPTIONAL { ?item schema:description ?d. FILTER(LANG(?d)="en") }
+    } LIMIT 100`;
+    const breadQuery = `SELECT DISTINCT ?l ?d WHERE {
+      ?item wdt:P31 wd:Q7802; rdfs:label ?l.
+      FILTER(LANG(?l)="en" && STRLEN(?l)>=5 && STRLEN(?l)<=16 && !CONTAINS(LCASE(?l),"bread") && !CONTAINS(LCASE(?l)," "))
+      OPTIONAL { ?item schema:description ?d. FILTER(LANG(?d)="en") }
+    } LIMIT 100`;
+    [rightRaw, wrongRaw] = await Promise.all([
+      fetchWikidataTerms('cheeses', cheeseQuery, (s) => titleCase(s.trim())),
+      fetchWikidataTerms('breads', breadQuery, (s) => titleCase(s.trim())),
+    ]);
+    rightRaw = rightRaw.map((x) => ({ ...x, note: x.note ? `Cheese · ${x.note}` : 'Real cheese' }));
+    wrongRaw = wrongRaw.map((x) => ({ ...x, note: x.note ? `Bread · ${x.note}` : 'Real bread' }));
   } else {
     // Use Terminologia Anatomica (P1323) A02.* IDs for real human bones
     const boneQuery = `SELECT DISTINCT ?l ?d WHERE {
