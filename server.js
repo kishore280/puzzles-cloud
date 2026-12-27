@@ -568,6 +568,162 @@ async function buildLiveCelebPack({ deckKey, usedKeys = new Set() }) {
   };
 }
 
+// --- 100% Live IPL Team Players (Wikidata SPARQL wdt:P54) ---
+const IPL_TEAMS = [
+  { key: 'CSK', label: 'CSK (Chennai)', qid: 'Q1292535' },
+  { key: 'MI', label: 'MI (Mumbai)', qid: 'Q1195237' },
+  { key: 'RCB', label: 'RCB (Bengaluru)', qid: 'Q1156897' },
+  { key: 'KKR', label: 'KKR (Kolkata)', qid: 'Q1156894' },
+  { key: 'SRH', label: 'SRH (Hyderabad)', qid: 'Q1518836' },
+  { key: 'RR', label: 'RR (Rajasthan)', qid: 'Q1209990' },
+];
+const iplCache = new Map();
+
+async function fetchIplPlayers(team) {
+  const cached = iplCache.get(team.key);
+  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.players;
+
+  const sparql = `SELECT DISTINCT ?pLabel WHERE {
+    ?p wdt:P54 wd:${team.qid}; wdt:P106 wd:Q12299841.
+    SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+  } LIMIT 220`;
+  const url = `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`;
+  const res = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(9000) });
+  if (!res.ok) throw new Error(`IPL lookup failed (${res.status})`);
+  const data = await res.json();
+  const seen = new Set();
+  const players = [];
+  for (const b of data.results?.bindings || []) {
+    const name = String(b.pLabel?.value || '').trim();
+    if (!name || /^Q\d+$/.test(name) || name.length < 3 || name.length > 30) continue;
+    const nk = normalizeKey(name);
+    if (!nk || seen.has(nk)) continue;
+    seen.add(nk);
+    players.push({ text: name, note: `Played for ${team.key}`, normKey: nk });
+  }
+  if (players.length > 0) iplCache.set(team.key, { ts: Date.now(), players });
+  return players;
+}
+
+async function buildLiveIplPack({ teamKey, usedKeys = new Set() }) {
+  const target = IPL_TEAMS.find((t) => t.key === teamKey) || IPL_TEAMS[crypto.randomInt(0, IPL_TEAMS.length)];
+  const targetPlayers = await fetchIplPlayers(target);
+  if (targetPlayers.length < 12) throw new Error(`Not enough players found for ${target.key}. Try again!`);
+
+  const targetKeySet = new Set(targetPlayers.map((p) => p.normKey));
+  const rivals = shuffle(IPL_TEAMS.filter((t) => t.key !== target.key)).slice(0, 3);
+  const wrongCandidates = [];
+  const wrongSeen = new Set();
+
+  await Promise.all(
+    rivals.map(async (r) => {
+      try {
+        const list = await fetchIplPlayers(r);
+        for (const p of shuffle(list).slice(0, 30)) {
+          if (targetKeySet.has(p.normKey) || wrongSeen.has(p.normKey)) continue;
+          wrongSeen.add(p.normKey);
+          wrongCandidates.push({ text: p.text, note: `${r.key} (not ${target.key})`, normKey: p.normKey });
+        }
+      } catch {}
+    })
+  );
+
+  const freshRight = targetPlayers.filter((p) => !usedKeys.has(p.normKey));
+  const pickedRight = shuffle(freshRight.length >= 12 ? freshRight : targetPlayers).slice(0, 12);
+  const freshWrong = wrongCandidates.filter((p) => !usedKeys.has(p.normKey));
+  const pickedWrong = shuffle(freshWrong.length >= 6 ? freshWrong : wrongCandidates).slice(0, 6);
+
+  if (pickedRight.length < 12 || pickedWrong.length < 6) {
+    throw new Error('Could not gather enough IPL players right now. Try again!');
+  }
+
+  return {
+    id: `ipl:${target.key}`,
+    category: 'ipl',
+    groupKey: 'ipl',
+    subjectName: target.key,
+    emoji: '🏏',
+    title: `Played for ${target.label}?`,
+    prompt: `Pick players who played for ${target.label} (dodge rivals!)`,
+    correct: pickedRight,
+    wrong: pickedWrong,
+  };
+}
+
+// --- 100% Live Chennai Metro Stations by Line (Wikidata SPARQL Q1639576) ---
+const METRO_LINES = [
+  { key: 'blue_line', label: 'Blue Line', match: 'Blue Line' },
+  { key: 'green_line', label: 'Green Line', match: 'Green Line' },
+  { key: 'yellow_line', label: 'Yellow Line (Phase 2)', match: 'Yellow Line' },
+];
+const metroCache = new Map();
+
+async function fetchChennaiMetroByLine() {
+  const cached = metroCache.get('all');
+  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.lines;
+
+  const sparql = `SELECT DISTINCT ?stLabel ?lineLabel WHERE {
+    ?st wdt:P16 wd:Q1639576; wdt:P81 ?line.
+    SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+  } LIMIT 300`;
+  const url = `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`;
+  const res = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(9000) });
+  if (!res.ok) throw new Error(`Metro lookup failed (${res.status})`);
+  const data = await res.json();
+
+  const stationLines = new Map(); // normKey -> { text, lines: Set }
+  for (const b of data.results?.bindings || []) {
+    const rawSt = String(b.stLabel?.value || '').replace(/\s*metro\s*station$/i, '').trim();
+    const rawLine = String(b.lineLabel?.value || '').replace(/\s*\(Chennai Metro\)$/i, '').trim();
+    if (!rawSt || !rawLine || /^Q\d+$/.test(rawSt) || /^Q\d+$/.test(rawLine)) continue;
+    const nk = normalizeKey(rawSt);
+    if (!nk) continue;
+    if (!stationLines.has(nk)) stationLines.set(nk, { text: rawSt, lines: new Set(), normKey: nk });
+    stationLines.get(nk).lines.add(rawLine);
+  }
+
+  // Only keep single-line (non-interchange) stations so every Blue vs Green vs Yellow card is unambiguous!
+  const lines = {};
+  for (const st of stationLines.values()) {
+    if (st.lines.size !== 1) continue;
+    const lineName = Array.from(st.lines)[0];
+    if (!lines[lineName]) lines[lineName] = [];
+    lines[lineName].push({ text: st.text, line: lineName, normKey: st.normKey });
+  }
+  metroCache.set('all', { ts: Date.now(), lines });
+  return lines;
+}
+
+async function buildLiveMetroPack({ lineKey, usedKeys = new Set() }) {
+  const chosen = METRO_LINES.find((l) => l.key === lineKey) || METRO_LINES[crypto.randomInt(0, METRO_LINES.length)];
+  const allLines = await fetchChennaiMetroByLine();
+  const rightRaw = (allLines[chosen.match] || []).map((s) => ({ ...s, note: `${chosen.match}` }));
+  const wrongRaw = Object.entries(allLines)
+    .filter(([ln]) => ln !== chosen.match)
+    .flatMap(([ln, list]) => list.map((s) => ({ ...s, note: `${ln} (not ${chosen.match})` })));
+
+  const freshRight = rightRaw.filter((s) => !usedKeys.has(s.normKey));
+  const pickedRight = shuffle(freshRight.length >= 12 ? freshRight : rightRaw).slice(0, 12);
+  const freshWrong = wrongRaw.filter((s) => !usedKeys.has(s.normKey));
+  const pickedWrong = shuffle(freshWrong.length >= 6 ? freshWrong : wrongRaw).slice(0, 6);
+
+  if (pickedRight.length < 12 || pickedWrong.length < 6) {
+    throw new Error(`Not enough unique stations for ${chosen.label} right now. Try another line!`);
+  }
+
+  return {
+    id: `metro:${chosen.key}`,
+    category: 'metro',
+    groupKey: 'metro',
+    subjectName: chosen.key,
+    emoji: '🚇',
+    title: `Chennai Metro: ${chosen.label}`,
+    prompt: `Pick stations on the ${chosen.label} (dodge other lines!)`,
+    correct: pickedRight,
+    wrong: pickedWrong,
+  };
+}
+
 const songCache = new Map();
 const movieCache = new Map();
 const qidCache = new Map();
@@ -1326,6 +1482,8 @@ const server = http.createServer(async (req, res) => {
       science: SCIENCE_DECKS.map((d) => ({ key: d.key, label: d.label, prompt: d.prompt })),
       cafes: CAFE_DECKS.map((d) => ({ key: d.key, label: d.label, prompt: d.prompt })),
       celebs: CELEB_DECKS.map((d) => ({ key: d.key, label: d.label, prompt: d.prompt })),
+      ipl: IPL_TEAMS.map((t) => ({ key: t.key, label: t.label })),
+      metro: METRO_LINES.map((l) => ({ key: l.key, label: l.label })),
     });
   }
 
@@ -1343,6 +1501,14 @@ const server = http.createServer(async (req, res) => {
     try {
       if (body.category === 'custom') {
         pack = buildCustomPack(body.custom || {});
+      } else if (body.category === 'ipl') {
+        pack = await buildLiveIplPack({
+          teamKey: body.subject === '__random__' ? null : body.subject,
+        });
+      } else if (body.category === 'metro') {
+        pack = await buildLiveMetroPack({
+          lineKey: body.subject === '__random__' ? null : body.subject,
+        });
       } else if (body.category === 'celebs') {
         pack = await buildLiveCelebPack({
           deckKey: body.subject === '__random__' ? null : body.subject,
@@ -1632,7 +1798,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       const mode = body.mode || 'next';
-      const targetCat = body.category && ['movie', 'song', 'science', 'cafes', 'celebs'].includes(body.category) ? body.category : room.pack.category;
+      const targetCat = body.category && ['movie', 'song', 'science', 'cafes', 'celebs', 'ipl', 'metro'].includes(body.category) ? body.category : room.pack.category;
       const targetGroup = body.groupKey || (targetCat === room.pack.category ? room.pack.groupKey : null);
       const caller = room.players[slot];
 
@@ -1643,7 +1809,13 @@ const server = http.createServer(async (req, res) => {
 
       let nextPack;
       try {
-        if (targetCat === 'celebs') {
+        if (targetCat === 'ipl') {
+          const nextTeam = mode === 'same' && room.pack.category === 'ipl' ? room.pack.subjectName : null;
+          nextPack = await buildLiveIplPack({ teamKey: nextTeam, usedKeys: room.usedKeys });
+        } else if (targetCat === 'metro') {
+          const nextLine = mode === 'same' && room.pack.category === 'metro' ? room.pack.subjectName : null;
+          nextPack = await buildLiveMetroPack({ lineKey: nextLine, usedKeys: room.usedKeys });
+        } else if (targetCat === 'celebs') {
           const nextDeck = mode === 'same' && room.pack.category === 'celebs' ? room.pack.subjectName : null;
           nextPack = await buildLiveCelebPack({ deckKey: nextDeck, usedKeys: room.usedKeys });
         } else if (targetCat === 'cafes') {
