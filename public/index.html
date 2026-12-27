@@ -2206,17 +2206,19 @@
               track.style.setProperty('--metro-color', metroLineColor(opt.note));
             }
           }
-          if (picked || isFatal) {
-            applyTilePhoto(btn, opt, r.category, r.category === 'movies' && isFreshPick);
-          } else if (isFinished && !btn.dataset.photoKey) {
-            const delay = Math.min(900, revealIdx * 55);
-            revealIdx += 1;
-            const roundSnapshot = renderedRoundKey;
-            setTimeout(() => {
-              if (renderedRoundKey === roundSnapshot && currentRoom?.status === 'finished') {
-                applyTilePhoto(btn, opt, r.category, false);
-              }
-            }, delay);
+          if (r.category !== 'metro') {
+            if (picked || isFatal) {
+              applyTilePhoto(btn, opt, r.category, r.category === 'movies' && isFreshPick);
+            } else if (isFinished && !btn.dataset.photoKey) {
+              const delay = Math.min(900, revealIdx * 55);
+              revealIdx += 1;
+              const roundSnapshot = renderedRoundKey;
+              setTimeout(() => {
+                if (renderedRoundKey === roundSnapshot && currentRoom?.status === 'finished') {
+                  applyTilePhoto(btn, opt, r.category, false);
+                }
+              }, delay);
+            }
           }
         }
 
