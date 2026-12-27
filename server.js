@@ -1031,6 +1031,7 @@ async function fetchDrinksByType(type) {
       ? `${item.strDrinkThumb}/preview`
       : null;
     if (!name || name.length < 3) continue;
+    if (/\b(cocktail|mocktail|alcohol|non[- ]?alcoholic)\b/i.test(name)) continue;
     const nk = normalizeKey(name);
     if (!nk || seen.has(nk)) continue;
     seen.add(nk);
