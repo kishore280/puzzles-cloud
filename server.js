@@ -1158,7 +1158,7 @@ async function fetchAlivePool(deck, isDead) {
 
   const url = `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`;
   const r = await fetchWithResilience(url, {
-    headers: { Accept: 'application/sparql-results+json', 'User-Agent': WIKI_USER_AGENT },
+    headers: { Accept: 'application/sparql-results+json', 'User-Agent': UA },
   }, { timeoutMs: 12000, retries: 2 });
   if (!r.ok) throw new Error(`Wikidata alive/dead HTTP ${r.status}`);
   const d = await r.json();
