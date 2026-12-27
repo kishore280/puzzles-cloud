@@ -1279,6 +1279,10 @@
               <span class="deck-head"><svg class="ico ico-sm" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="14" rx="3"/><path d="M4 11h16"/><path d="M8 17l-2 4"/><path d="M16 17l2 4"/></svg>Chennai Metro</span>
               <small>Blue, Green &amp; Yellow lines</small>
             </button>
+            <button type="button" class="deck-item" data-cat="drinks" data-group="drinks">
+              <span class="deck-head"><svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M8 22h8"/><path d="M12 11v11"/><path d="m19 3-7 8-7-8Z"/></svg>Drinks</span>
+              <small>Cocktail or Mocktail?</small>
+            </button>
             <button type="button" class="deck-item" data-cat="custom" data-group="custom">
               <span class="deck-head"><svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>Custom Deck</span>
               <small>Write your own list</small>
@@ -1424,6 +1428,7 @@
           <button type="button" class="chip" data-cat="celebs" data-group="celebs">Celeb Pairs</button>
           <button type="button" class="chip" data-cat="ipl" data-group="ipl">IPL Teams</button>
           <button type="button" class="chip" data-cat="metro" data-group="metro">Chennai Metro</button>
+          <button type="button" class="chip" data-cat="drinks" data-group="drinks">Drinks</button>
         </div>
       </div>
       <div class="err" id="gameError" aria-live="polite"></div>
@@ -2186,9 +2191,10 @@
       const isCelebs = activeCat === 'celebs';
       const isIpl = activeCat === 'ipl';
       const isMetro = activeCat === 'metro';
+      const isDrinks = activeCat === 'drinks';
       subjectWrap.classList.toggle('hidden', isCustom);
       customWrap.classList.toggle('hidden', !isCustom);
-      customSubjectInput.classList.toggle('hidden', isScience || isCafes || isCelebs || isIpl || isMetro);
+      customSubjectInput.classList.toggle('hidden', isScience || isCafes || isCelebs || isIpl || isMetro || isDrinks);
       if (isCustom) return;
 
       subjectChips.innerHTML = '';
@@ -2199,8 +2205,10 @@
       randBtn.addEventListener('click', () => { selectedSubject = '__random__'; customSubjectInput.value = ''; renderSubjects(); });
       subjectChips.appendChild(randBtn);
 
-      if (isScience || isCafes || isCelebs || isIpl || isMetro) {
-        const deckList = isIpl
+      if (isScience || isCafes || isCelebs || isIpl || isMetro || isDrinks) {
+        const deckList = isDrinks
+          ? (catalog.drinks || [])
+          : isIpl
           ? (catalog.ipl || [])
           : isMetro
           ? (catalog.metro || [])

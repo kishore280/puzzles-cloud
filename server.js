@@ -991,6 +991,114 @@ async function buildLiveMetroPack({ lineKey, usedKeys = new Set() }) {
   };
 }
 
+// --- Live TheCocktailDB: Cocktail or Mocktail? ---
+const DRINK_DECKS = [
+  {
+    key: 'cocktail_or_mocktail',
+    label: 'Cocktail or Mocktail?',
+    prompt: 'Pick the REAL alcoholic cocktails (dodge the mocktails!)',
+    targetType: 'Alcoholic',
+    trapType: 'Non_Alcoholic',
+    safeNote: 'Cocktail (Alcoholic)',
+    trapNote: 'Mocktail (Non-Alcoholic)',
+  },
+  {
+    key: 'mocktail_or_cocktail',
+    label: 'Mocktail or Cocktail?',
+    prompt: 'Pick the REAL non-alcoholic mocktails (dodge the cocktails!)',
+    targetType: 'Non_Alcoholic',
+    trapType: 'Alcoholic',
+    safeNote: 'Mocktail (Non-Alcoholic)',
+    trapNote: 'Cocktail (Alcoholic)',
+  },
+];
+const drinkListCache = new Map();
+const drinkThumbCache = new Map();
+
+async function fetchDrinksByType(type) {
+  const cached = drinkListCache.get(type);
+  if (cached && Date.now() < cached.exp) return cached.data;
+
+  const url = `https://www.thecocktaildb.com/api/json/v1/1/filter.php?a=${encodeURIComponent(type)}`;
+  const r = await fetchWithResilience(url, {}, { timeoutMs: 9000, retries: 2 });
+  if (!r.ok) throw new Error(`TheCocktailDB HTTP ${r.status}`);
+  const d = await r.json();
+  const seen = new Set();
+  const drinks = [];
+  for (const item of d?.drinks || []) {
+    const name = cleanText(item?.strDrink || '', 54);
+    const thumb = typeof item?.strDrinkThumb === 'string' && /^https:\/\//i.test(item.strDrinkThumb)
+      ? `${item.strDrinkThumb}/preview`
+      : null;
+    if (!name || name.length < 3) continue;
+    const nk = normalizeKey(name);
+    if (!nk || seen.has(nk)) continue;
+    seen.add(nk);
+    if (thumb) drinkThumbCache.set(nk, thumb);
+    drinks.push({ text: name, normKey: nk, thumb });
+  }
+  if (drinks.length < 18) throw new Error(`Not enough ${type} drinks returned right now.`);
+  drinkListCache.set(type, { data: drinks, exp: Date.now() + CACHE_TTL_MS });
+  return drinks;
+}
+
+async function fetchDrinkThumb(name) {
+  const nk = normalizeKey(name);
+  if (drinkThumbCache.has(nk)) return drinkThumbCache.get(nk);
+  try {
+    const url = `https://www.thecocktaildb.com/api/json/v1/1/search.php?s=${encodeURIComponent(name)}`;
+    const r = await fetchWithResilience(url, {}, { timeoutMs: 6000, retries: 1 });
+    if (r.ok) {
+      const d = await r.json();
+      const first = (d?.drinks || [])[0];
+      if (first?.strDrinkThumb && /^https:\/\//i.test(first.strDrinkThumb)) {
+        const thumb = `${first.strDrinkThumb}/preview`;
+        drinkThumbCache.set(nk, thumb);
+        return thumb;
+      }
+    }
+  } catch {}
+  return null;
+}
+
+async function buildLiveDrinksPack({ deckKey, usedKeys = new Set() }) {
+  const chosen = DRINK_DECKS.find((d) => d.key === deckKey) || DRINK_DECKS[crypto.randomInt(0, DRINK_DECKS.length)];
+  const [safePool, trapPool] = await Promise.all([
+    fetchDrinksByType(chosen.targetType),
+    fetchDrinksByType(chosen.trapType),
+  ]);
+
+  const trapKeys = new Set(trapPool.map((x) => x.normKey));
+  const cleanSafe = safePool.filter((x) => !trapKeys.has(x.normKey));
+  const freshSafe = cleanSafe.filter((x) => !usedKeys.has(x.normKey));
+  const pickedRight = shuffle(freshSafe.length >= 12 ? freshSafe : cleanSafe)
+    .slice(0, 12)
+    .map((x) => ({ text: x.text, normKey: x.normKey, note: chosen.safeNote }));
+
+  const pickedRightKeys = new Set(pickedRight.map((x) => x.normKey));
+  const cleanTrap = trapPool.filter((x) => !pickedRightKeys.has(x.normKey));
+  const freshTrap = cleanTrap.filter((x) => !usedKeys.has(x.normKey));
+  const pickedWrong = shuffle(freshTrap.length >= 6 ? freshTrap : cleanTrap)
+    .slice(0, 6)
+    .map((x) => ({ text: x.text, normKey: x.normKey, note: chosen.trapNote }));
+
+  if (pickedRight.length < 12 || pickedWrong.length < 6) {
+    throw new Error('Could not gather enough drinks right now. Try again!');
+  }
+
+  return {
+    id: `drinks:${chosen.key}`,
+    category: 'drinks',
+    groupKey: 'drinks',
+    subjectName: chosen.key,
+    emoji: '🍹',
+    title: chosen.label,
+    prompt: chosen.prompt,
+    correct: pickedRight,
+    wrong: pickedWrong,
+  };
+}
+
 const songCache = new Map();
 const movieCache = new Map();
 const qidCache = new Map();
@@ -1230,6 +1338,11 @@ async function fetchSingleWikiThumb(rawQuery, cat, hint) {
   }
   if (cat === 'metro') {
     return (await fetchWikiSearchThumb(`${q} metro station Chennai`)) || (await fetchWikiSummaryThumb(q));
+  }
+  if (cat === 'drinks') {
+    const thumb = await fetchDrinkThumb(q);
+    if (thumb) return thumb;
+    return (await fetchWikiSearchThumb(`${q} drink cocktail`)) || (await fetchWikiSummaryThumb(q));
   }
   if (cat === 'ipl') {
     return (await fetchWikiSearchThumb(`${q} cricketer`)) || (await fetchWikiSummaryThumb(q));
@@ -2194,6 +2307,7 @@ const server = http.createServer(async (req, res) => {
       celebs: CELEB_DECKS.map((d) => ({ key: d.key, label: d.label, prompt: d.prompt })),
       ipl: IPL_TEAMS.map((t) => ({ key: t.key, label: t.label })),
       metro: METRO_LINES.map((l) => ({ key: l.key, label: l.label })),
+      drinks: DRINK_DECKS.map((d) => ({ key: d.key, label: d.label, prompt: d.prompt })),
     });
   }
 
@@ -2211,6 +2325,10 @@ const server = http.createServer(async (req, res) => {
     try {
       if (body.category === 'custom') {
         pack = buildCustomPack(body.custom || {});
+      } else if (body.category === 'drinks') {
+        pack = await buildLiveDrinksPack({
+          deckKey: body.subject === '__random__' ? null : body.subject,
+        });
       } else if (body.category === 'ipl') {
         pack = await buildLiveIplPack({
           teamKey: body.subject === '__random__' ? null : body.subject,
@@ -2555,7 +2673,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       const mode = body.mode || 'next';
-      const targetCat = body.category && ['movie', 'song', 'science', 'cafes', 'celebs', 'ipl', 'metro'].includes(body.category) ? body.category : room.pack.category;
+      const targetCat = body.category && ['movie', 'song', 'science', 'cafes', 'celebs', 'ipl', 'metro', 'drinks'].includes(body.category) ? body.category : room.pack.category;
       const targetGroup = body.groupKey || (targetCat === room.pack.category ? room.pack.groupKey : null);
       const caller = room.players[slot];
 
@@ -2566,7 +2684,10 @@ const server = http.createServer(async (req, res) => {
 
       let nextPack;
       try {
-        if (targetCat === 'ipl') {
+        if (targetCat === 'drinks') {
+          const nextDeck = mode === 'same' && room.pack.category === 'drinks' ? room.pack.subjectName : null;
+          nextPack = await buildLiveDrinksPack({ deckKey: nextDeck, usedKeys: room.usedKeys });
+        } else if (targetCat === 'ipl') {
           const nextTeam = mode === 'same' && room.pack.category === 'ipl' ? room.pack.subjectName : null;
           nextPack = await buildLiveIplPack({ teamKey: nextTeam, usedKeys: room.usedKeys });
         } else if (targetCat === 'metro') {
