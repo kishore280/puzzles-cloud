@@ -1005,40 +1005,41 @@
       gap: 0.28rem;
       z-index: 120;
       pointer-events: none;
-      animation: reactBurst 1.65s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+      will-change: transform, opacity;
+      animation: reactBurst 1.6s cubic-bezier(0.22, 1, 0.36, 1) forwards;
     }
     .float-react-emoji {
-      font-size: clamp(4.8rem, 19vw, 7rem);
+      font-size: clamp(4.8rem, 19vw, 6.8rem);
       line-height: 1;
-      filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.28));
-      animation: reactWiggle 0.48s ease-in-out 2;
+      text-shadow: 0 8px 18px rgba(0, 0, 0, 0.22);
+      will-change: transform;
+      animation: reactWiggle 0.44s ease-in-out 2;
     }
     .float-react-label {
-      background: rgba(28, 25, 23, 0.88);
+      background: rgba(28, 25, 23, 0.92);
       color: #fff;
       padding: 0.28rem 0.72rem;
       border-radius: 999px;
       font-weight: 700;
       font-size: 0.82rem;
-      box-shadow: var(--elev-md);
-      backdrop-filter: blur(6px);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
     }
     .float-react-echo {
       position: fixed;
       bottom: 18%;
-      font-size: clamp(2.1rem, 8vw, 3.1rem);
+      font-size: clamp(2rem, 8vw, 3rem);
       line-height: 1;
       pointer-events: none;
       z-index: 118;
-      filter: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.2));
-      animation: reactEcho 1.45s cubic-bezier(0.18, 0.9, 0.28, 1) forwards;
+      will-change: transform, opacity;
+      animation: reactEcho 1.35s cubic-bezier(0.18, 0.9, 0.28, 1) forwards;
     }
     @keyframes reactBurst {
-      0% { opacity: 0; transform: translate(-50%, 40px) scale(0.3); }
-      14% { opacity: 1; transform: translate(-50%, -18px) scale(1.22); }
-      28% { opacity: 1; transform: translate(-50%, -28px) scale(1); }
-      78% { opacity: 1; transform: translate(-50%, -95px) scale(1.04); }
-      100% { opacity: 0; transform: translate(-50%, -155px) scale(0.9); }
+      0% { opacity: 0; transform: translate(-50%, 24px) scale(0.82); }
+      14% { opacity: 1; transform: translate(-50%, -14px) scale(1.14); }
+      28% { opacity: 1; transform: translate(-50%, -24px) scale(1); }
+      78% { opacity: 1; transform: translate(-50%, -92px) scale(1.03); }
+      100% { opacity: 0; transform: translate(-50%, -150px) scale(0.92); }
     }
     @keyframes reactWiggle {
       0%, 100% { transform: rotate(0deg); }
@@ -1046,9 +1047,9 @@
       75% { transform: rotate(10deg); }
     }
     @keyframes reactEcho {
-      0% { opacity: 0; transform: translate(0, 20px) scale(0.4); }
-      18% { opacity: 0.95; transform: translate(var(--dx, 0px), -40px) scale(1); }
-      100% { opacity: 0; transform: translate(calc(var(--dx, 0px) * 1.45), -195px) scale(0.7) rotate(var(--rot, 12deg)); }
+      0% { opacity: 0; transform: translate(0, 14px) scale(0.75); }
+      18% { opacity: 0.95; transform: translate(var(--dx, 0px), -36px) scale(1); }
+      100% { opacity: 0; transform: translate(calc(var(--dx, 0px) * 1.45), -185px) scale(0.82) rotate(var(--rot, 12deg)); }
     }
 
     /* Tactile feel everywhere: remove mobile tap delay & highlight */
@@ -1083,7 +1084,6 @@
       .tile.safe-pop { animation: safePop 260ms cubic-bezier(0.34, 1.56, 0.64, 1); }
       .tile.fatal-hit { animation: bombShake 420ms cubic-bezier(0.36, 0.07, 0.19, 0.97); }
       .board.board-shake { animation: boardRecoil 280ms ease-out; }
-      .float-react { animation: floatUp 1.8s ease-out forwards; }
       .confetti {
         position: fixed;
         top: -10px;
@@ -1912,9 +1912,20 @@
       }
     }
 
+    const seenReactionIds = new Set();
+
     function showReaction(r) {
-      if (!r || r.id === lastReactionId) return;
+      if (!r || !r.id || seenReactionIds.has(r.id) || r.id === lastReactionId) return;
       lastReactionId = r.id;
+      seenReactionIds.add(r.id);
+      if (seenReactionIds.size > 40) {
+        const first = seenReactionIds.values().next().value;
+        seenReactionIds.delete(first);
+      }
+      // Cap concurrent hero bursts so rapid tapping stays 60fps on phones
+      const active = document.querySelectorAll('.float-react');
+      if (active.length >= 3) active[0].remove();
+
       const el = document.createElement('div');
       el.className = 'float-react';
       const emo = document.createElement('div');
@@ -1926,23 +1937,23 @@
       el.appendChild(emo);
       if (lbl.textContent) el.appendChild(lbl);
       document.body.appendChild(el);
-      setTimeout(() => el.remove(), 1750);
+      setTimeout(() => el.remove(), 1650);
 
-      // 4 smaller trailing echo emojis bursting around the hero emoji
-      const spreads = [-115, -48, 52, 118];
+      // 3 smaller trailing echo emojis bursting around the hero emoji
+      const spreads = [-105, 0, 108];
       spreads.forEach((dx, i) => {
         const echo = document.createElement('div');
         echo.className = 'float-react-echo';
         echo.textContent = r.emoji || '🔥';
-        echo.style.left = `calc(50% + ${dx * 0.45}px)`;
+        echo.style.left = `calc(50% + ${dx * 0.4}px)`;
         echo.style.setProperty('--dx', `${dx}px`);
         echo.style.setProperty('--rot', `${(i % 2 === 0 ? -1 : 1) * (10 + i * 5)}deg`);
-        echo.style.animationDelay = `${(i * 65)}ms`;
+        echo.style.animationDelay = `${i * 55}ms`;
         document.body.appendChild(echo);
-        setTimeout(() => echo.remove(), 1650 + i * 65);
+        setTimeout(() => echo.remove(), 1500 + i * 55);
       });
       if (soundOn) playTone('join');
-      haptic(18);
+      haptic(14);
     }
 
     // --- Live Wikipedia / PokéAPI / Deezer+iTunes tile photo + movie BGM flash ---
@@ -2849,12 +2860,16 @@
       rematch('next', btn.dataset.cat, btn.dataset.group);
     });
 
-    document.getElementById('reactBar').addEventListener('click', (e) => {
+    document.getElementById('reactBar').addEventListener('pointerdown', (e) => {
       const btn = e.target.closest('button[data-emoji]');
       if (!btn || !session || !currentRoom) return;
+      const emoji = btn.dataset.emoji;
+      const clientId = `r_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const me = currentRoom.players[session.slot];
+      showReaction({ id: clientId, emoji, from: me?.name || 'You', avatar: me?.avatar || '' });
       fetch(`/api/rooms/${currentRoom.code}/react`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ playerToken: session.token, emoji: btn.dataset.emoji }),
+        body: JSON.stringify({ playerToken: session.token, emoji, clientId }),
       }).catch(() => {});
     });
 

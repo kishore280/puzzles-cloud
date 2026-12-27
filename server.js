@@ -1930,11 +1930,26 @@ function applyPick(room, slot, optionId) {
         if (survivors.includes(idx)) { p.wins += 1; p.streak = (p.streak || 0) + 1; }
         else { p.streak = 0; }
       });
-      room.lastEvent = `All safe cards cleared! Survivors win!`;
+      const winLines = [
+        'All safe cards cleared! Absolute legends survived!',
+        'Board wiped clean! Zero panic, pure aura.',
+        'Survivors actually knew their stuff — respect!',
+      ];
+      room.lastEvent = winLines[crypto.randomInt(0, winLines.length)];
     } else {
       room.turn = nextAliveSlot(room, slot);
       const nextP = room.players[room.turn];
-      room.lastEvent = `${picker.avatar} ${picker.name} picked "${option.text}" — safe! Over to ${nextP.avatar} ${nextP.name}.`;
+      const safeLines = [
+        `${picker.avatar} ${picker.name} nailed "${option.text}" — too easy! Don't choke, ${nextP.avatar} ${nextP.name}.`,
+        `${picker.avatar} ${picker.name} picked "${option.text}" — lucky guess? Prove it, ${nextP.avatar} ${nextP.name}!`,
+        `${picker.avatar} ${picker.name} played "${option.text}" — big brain energy! Over to ${nextP.avatar} ${nextP.name}.`,
+        `${picker.avatar} ${picker.name} survived "${option.text}"! Next victim: ${nextP.avatar} ${nextP.name}.`,
+        `${picker.avatar} ${picker.name} calmly tapped "${option.text}" — no sweat! Your move, ${nextP.avatar} ${nextP.name}.`,
+        `${picker.avatar} ${picker.name} flexed with "${option.text}"! Beat that, ${nextP.avatar} ${nextP.name}.`,
+        `${picker.avatar} ${picker.name} dodged disaster on "${option.text}" — vibes intact! Go ${nextP.avatar} ${nextP.name}.`,
+        `${picker.avatar} ${picker.name} cooked with "${option.text}"! Keep the streak alive, ${nextP.avatar} ${nextP.name}.`,
+      ];
+      room.lastEvent = safeLines[crypto.randomInt(0, safeLines.length)];
       scheduleTurnTimeout(room);
     }
     bumpVersion(room);
@@ -1971,12 +1986,33 @@ function scheduleTurnTimeout(room) {
   scheduleBotMove(room);
 }
 
+function roastElimination(player, reasonText) {
+  if (/ran out of time/i.test(reasonText)) {
+    const tLines = [
+      `${player.avatar} ${player.name} froze like a statue`,
+      `${player.avatar} ${player.name} overthought themselves right out`,
+      `${player.avatar} ${player.name} fell asleep at the wheel`,
+      `${player.avatar} ${player.name} — wifi or panic? Either way, OUT`,
+    ];
+    return tLines[crypto.randomInt(0, tLines.length)];
+  }
+  const bLines = [
+    `${player.avatar} ${player.name} walked straight into a trap (${reasonText})`,
+    `${player.avatar} ${player.name} cooked themselves — ${reasonText}`,
+    `RIP ${player.avatar} ${player.name} — ${reasonText}`,
+    `${player.avatar} ${player.name} looked so confident too... ${reasonText}`,
+    `Ouch! ${player.avatar} ${player.name} blew it — ${reasonText}`,
+  ];
+  return bLines[crypto.randomInt(0, bLines.length)];
+}
+
 function handleElimination(room, slot, reasonText) {
   const player = room.players[slot];
   if (!player || !player.alive) return;
   player.alive = false;
   room.lastEliminated = slot;
 
+  const roast = roastElimination(player, reasonText);
   const alive = getAliveSlots(room);
   if (alive.length <= 1) {
     room.status = 'finished';
@@ -1994,7 +2030,9 @@ function handleElimination(room, slot, reasonText) {
           p.streak = 0;
         }
       });
-      room.lastEvent = `${player.avatar} ${player.name} ${reasonText}! ${room.players[winnerSlot].avatar} ${room.players[winnerSlot].name} wins!`;
+      const wp = room.players[winnerSlot];
+      const wTags = ['takes the crown!', 'wins with ice in their veins!', 'stayed unbothered and won!', 'owns this table!'];
+      room.lastEvent = `${roast}! ${wp.avatar} ${wp.name} ${wTags[crypto.randomInt(0, wTags.length)]}`;
     } else {
       room.winners = [];
       room.players.forEach((p) => { p.streak = 0; });
@@ -2003,7 +2041,7 @@ function handleElimination(room, slot, reasonText) {
   } else {
     room.turn = nextAliveSlot(room, slot);
     const nextP = room.players[room.turn];
-    room.lastEvent = `${player.avatar} ${player.name} ${reasonText} — OUT! Over to ${nextP.avatar} ${nextP.name}.`;
+    room.lastEvent = `${roast}! No pressure, ${nextP.avatar} ${nextP.name}.`;
     scheduleTurnTimeout(room);
   }
   bumpVersion(room);
@@ -2488,7 +2526,10 @@ const server = http.createServer(async (req, res) => {
       if (!emoji) return sendJson(res, 400, { error: 'Invalid reaction.' });
       const slot = room.players.findIndex((p) => p && p.token === body.playerToken);
       if (slot === -1) return sendJson(res, 403, { error: 'Not seated at this table.' });
-      room.lastReaction = { id: Date.now() + '-' + crypto.randomInt(1000, 9999), emoji, from: room.players[slot].name, avatar: room.players[slot].avatar };
+      const clientId = typeof body.clientId === 'string' && /^[a-z0-9_-]{6,40}$/i.test(body.clientId)
+        ? body.clientId
+        : (Date.now() + '-' + crypto.randomInt(1000, 9999));
+      room.lastReaction = { id: clientId, emoji, from: room.players[slot].name, avatar: room.players[slot].avatar };
       bumpVersion(room);
       broadcast(code);
       return sendJson(res, 200, { ok: true });
