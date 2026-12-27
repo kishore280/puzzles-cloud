@@ -144,13 +144,22 @@ const MOVIE_GROUPS = {
   },
 };
 
+// --- Feature flags (override via Cloud Run env vars without editing code) ---
+const FLAGS = {
+  songVideoPreview: process.env.SONG_VIDEO_PREVIEW !== 'false',
+  cheeseDeck: process.env.ENABLE_CHEESE_DECK === 'true',
+};
+
 // --- 100% Live Science & Medical Decks (Wikidata SPARQL + PokéAPI) ---
-const SCIENCE_DECKS = [
+const ALL_SCIENCE_DECKS = [
   { key: 'muscle_or_dino', label: 'Muscle or Dinosaur?', prompt: 'Pick the REAL muscles (dodge the dinosaurs!)' },
   { key: 'drug_or_pokemon', label: 'Medicine or Pokémon?', prompt: 'Pick the REAL medicines (dodge the Pokémon!)' },
   { key: 'bone_or_dino', label: 'Bone or Dinosaur?', prompt: 'Pick the REAL bones (dodge the dinosaurs!)' },
   { key: 'cheese_or_bread', label: 'Cheese or Bread?', prompt: 'Pick the REAL cheeses (dodge the breads!)' },
 ];
+const SCIENCE_DECKS = FLAGS.cheeseDeck
+  ? ALL_SCIENCE_DECKS
+  : ALL_SCIENCE_DECKS.filter((d) => d.key !== 'cheese_or_bread');
 
 const scienceCache = new Map(); // key -> { ts, items: [{ text, note, normKey }] }
 const inFlight = new Map(); // singleflight: key -> Promise
@@ -1362,6 +1371,58 @@ async function resolveTileImages(q, cat = '', hint = '') {
   });
 }
 
+const videoCache = new Map(); // key -> { ts, videoUrl, title, thumb }
+
+async function fetchMusicVideoPreview(trackTitle, artistHint = '') {
+  if (!FLAGS.songVideoPreview) return { videoUrl: null, title: null, thumb: null, disabled: true };
+  const qClean = String(trackTitle || '').trim();
+  const aClean = String(artistHint || '').trim();
+  if (!qClean) return { videoUrl: null, title: null, thumb: null };
+
+  const norm = `${qClean.toLowerCase()}|${aClean.toLowerCase()}`;
+  const cached = videoCache.get(norm);
+  if (cached && Date.now() - cached.ts < IMAGE_TTL_MS) {
+    return { videoUrl: cached.videoUrl, title: cached.title, thumb: cached.thumb };
+  }
+
+  return singleflight(`vid:${norm}`, async () => {
+    const again = videoCache.get(norm);
+    if (again && Date.now() - again.ts < IMAGE_TTL_MS) {
+      return { videoUrl: again.videoUrl, title: again.title, thumb: again.thumb };
+    }
+
+    const tNorm = normalizeKey(qClean);
+    const searchTerm = [qClean, aClean].filter(Boolean).join(' ');
+    let out = { videoUrl: null, title: null, thumb: null };
+
+    try {
+      const url = `https://itunes.apple.com/search?term=${encodeURIComponent(searchTerm)}&entity=musicVideo&limit=6&country=IN`;
+      const res = await fetchWithResilience(url, {}, { timeoutMs: 4800, retries: 1 });
+      if (res.ok) {
+        const d = await res.json();
+        const hits = (d.results || []).filter((x) => typeof x.previewUrl === 'string' && /^https:\/\//i.test(x.previewUrl));
+        const exact = hits.find((x) => normalizeKey(x.trackName || '') === tNorm)
+          || hits.find((x) => {
+            const hn = normalizeKey(x.trackName || '');
+            return tNorm.length >= 3 && (hn.includes(tNorm) || tNorm.includes(hn));
+          });
+        if (exact) {
+          out = {
+            videoUrl: exact.previewUrl,
+            title: cleanText(exact.trackName || qClean, 52),
+            thumb: typeof exact.artworkUrl100 === 'string' ? exact.artworkUrl100.replace('100x100bb', '600x600bb') : null,
+          };
+        }
+      }
+    } catch (e) {
+      logEvent('WARNING', 'itunes_video_failed', { term: searchTerm, err: e.message });
+    }
+
+    videoCache.set(norm, { ts: Date.now(), ...out });
+    return out;
+  });
+}
+
 function pruneMemory() {
   const now = Date.now();
   for (const [code, room] of rooms.entries()) {
@@ -1385,6 +1446,9 @@ function pruneMemory() {
   }
   for (const [k, v] of imageCache.entries()) {
     if (now - v.ts > IMAGE_TTL_MS) imageCache.delete(k);
+  }
+  for (const [k, v] of videoCache.entries()) {
+    if (now - v.ts > IMAGE_TTL_MS) videoCache.delete(k);
   }
   if (imageCache.size > 1200) {
     const keys = Array.from(imageCache.keys()).slice(0, 300);
@@ -2055,8 +2119,26 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  if (pathname === '/api/video' && req.method === 'GET') {
+    if (!FLAGS.songVideoPreview) return sendJson(res, 200, { videoUrl: null, disabled: true });
+    const q = cleanText(url.searchParams.get('q') || '', 80);
+    const artist = cleanText(url.searchParams.get('artist') || '', 60);
+    if (!q || q.length < 2) return sendJson(res, 200, { videoUrl: null });
+    try {
+      const vid = await fetchMusicVideoPreview(q, artist);
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'public, max-age=86400',
+      });
+      return res.end(JSON.stringify(vid));
+    } catch {
+      return sendJson(res, 200, { videoUrl: null });
+    }
+  }
+
   if (pathname === '/api/catalog' && req.method === 'GET') {
     return sendJson(res, 200, {
+      flags: FLAGS,
       avatars: AVATARS,
       maxPlayers: MAX_PLAYERS,
       movies: Object.entries(MOVIE_GROUPS).map(([key, g]) => ({
