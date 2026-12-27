@@ -2311,11 +2311,12 @@ const server = http.createServer(async (req, res) => {
       res._playerSlot = slot;
 
       res.writeHead(200, {
-        'Content-Type': 'text/event-stream',
-        'Cache-Control': 'no-cache',
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
         Connection: 'keep-alive',
         'X-Accel-Buffering': 'no',
       });
+      if (typeof res.flushHeaders === 'function') res.flushHeaders();
       let set = sseClients.get(code);
       if (!set) { set = new Set(); sseClients.set(code, set); }
       set.add(res);
@@ -2332,8 +2333,8 @@ const server = http.createServer(async (req, res) => {
         }
       }
 
-      res.write(`data: ${JSON.stringify(serializeRoom(room))}\n\n`);
-      const ping = setInterval(() => { try { res.write(': ping\n\n'); } catch {} }, 20000);
+      res.write(`retry: 1500\n\ndata: ${JSON.stringify(serializeRoom(room))}\n\n`);
+      const ping = setInterval(() => { try { res.write('event: hb\ndata: 1\n\n'); } catch {} }, 10000);
       req.on('close', () => {
         clearInterval(ping);
         const s = sseClients.get(code);

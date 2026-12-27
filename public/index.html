@@ -817,6 +817,22 @@
       padding: 0.42rem 0.6rem;
       font-size: 0.78rem;
       font-weight: 600;
+      cursor: grab;
+      touch-action: none;
+      user-select: none;
+    }
+    .video-mini-bar:active { cursor: grabbing; }
+    .video-mini-resize {
+      position: absolute;
+      right: 2px;
+      bottom: 2px;
+      width: 18px;
+      height: 18px;
+      cursor: nwse-resize;
+      touch-action: none;
+      z-index: 4;
+      background: linear-gradient(135deg, transparent 52%, rgba(255, 255, 255, 0.55) 55%, transparent 62%, rgba(255, 255, 255, 0.55) 68%, transparent 74%);
+      border-bottom-right-radius: 12px;
     }
     .video-mini-title {
       white-space: nowrap;
@@ -1371,11 +1387,13 @@
 
   <div id="videoMini" class="video-mini" aria-live="polite" aria-label="Music video preview">
     <video id="videoMiniEl" playsinline preload="none"></video>
-    <div class="video-mini-bar">
+    <div id="videoMiniBar" class="video-mini-bar">
       <span id="videoMiniTitle" class="video-mini-title"></span>
+      <button type="button" id="videoMiniSize" class="video-mini-btn" aria-label="Toggle size">⤢</button>
       <button type="button" id="videoMiniMute" class="video-mini-btn">Mute</button>
       <button type="button" id="videoMiniClose" class="video-mini-btn" aria-label="Close video">✕</button>
     </div>
+    <div id="videoMiniResize" class="video-mini-resize" aria-hidden="true"></div>
   </div>
 
   <script>
@@ -1440,11 +1458,113 @@
 
     const videoMini = document.getElementById('videoMini');
     const videoMiniEl = document.getElementById('videoMiniEl');
+    const videoMiniBar = document.getElementById('videoMiniBar');
     const videoMiniTitle = document.getElementById('videoMiniTitle');
+    const videoMiniSize = document.getElementById('videoMiniSize');
     const videoMiniMute = document.getElementById('videoMiniMute');
     const videoMiniClose = document.getElementById('videoMiniClose');
+    const videoMiniResize = document.getElementById('videoMiniResize');
     const songVideoCache = new Map();
     let videoReqSeq = 0;
+
+    // Remember preferred position & size for the floating music video player
+    let vidPrefs = {};
+    try { vidPrefs = JSON.parse(localStorage.getItem('tp_vid_prefs') || '{}') || {}; } catch {}
+    function saveVidPrefs() {
+      try { localStorage.setItem('tp_vid_prefs', JSON.stringify(vidPrefs)); } catch {}
+    }
+    function applyVidPrefs() {
+      if (!videoMini) return;
+      const maxW = Math.max(180, window.innerWidth - 16);
+      if (typeof vidPrefs.w === 'number') {
+        const w = Math.max(170, Math.min(540, maxW, vidPrefs.w));
+        videoMini.style.width = `${w}px`;
+        if (videoMiniSize) videoMiniSize.textContent = w >= 330 ? '⤡' : '⤢';
+      }
+      if (typeof vidPrefs.left === 'number' && typeof vidPrefs.top === 'number') {
+        const rect = videoMini.getBoundingClientRect();
+        const maxL = Math.max(6, window.innerWidth - (rect.width || 240) - 6);
+        const maxT = Math.max(6, window.innerHeight - (rect.height || 160) - 6);
+        videoMini.style.left = `${Math.max(6, Math.min(maxL, vidPrefs.left))}px`;
+        videoMini.style.top = `${Math.max(6, Math.min(maxT, vidPrefs.top))}px`;
+        videoMini.style.right = 'auto';
+        videoMini.style.bottom = 'auto';
+      }
+    }
+    applyVidPrefs();
+    window.addEventListener('resize', applyVidPrefs);
+
+    if (videoMiniSize) {
+      videoMiniSize.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const curW = videoMini.getBoundingClientRect().width || 260;
+        const maxW = Math.max(180, window.innerWidth - 20);
+        const nextW = curW >= 330 ? Math.min(230, maxW) : Math.min(420, maxW);
+        vidPrefs.w = Math.round(nextW);
+        applyVidPrefs();
+        saveVidPrefs();
+      });
+    }
+
+    if (videoMiniBar && videoMini) {
+      let dragging = false, sx = 0, sy = 0, sl = 0, st = 0;
+      videoMiniBar.addEventListener('pointerdown', (e) => {
+        if (e.target.closest('button')) return;
+        const rect = videoMini.getBoundingClientRect();
+        dragging = true;
+        sx = e.clientX; sy = e.clientY;
+        sl = rect.left; st = rect.top;
+        videoMini.style.transition = 'none';
+        try { videoMiniBar.setPointerCapture(e.pointerId); } catch {}
+      });
+      videoMiniBar.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        const rect = videoMini.getBoundingClientRect();
+        const nx = Math.max(6, Math.min(window.innerWidth - rect.width - 6, sl + (e.clientX - sx)));
+        const ny = Math.max(6, Math.min(window.innerHeight - rect.height - 6, st + (e.clientY - sy)));
+        videoMini.style.left = `${nx}px`;
+        videoMini.style.top = `${ny}px`;
+        videoMini.style.right = 'auto';
+        videoMini.style.bottom = 'auto';
+        vidPrefs.left = Math.round(nx);
+        vidPrefs.top = Math.round(ny);
+      });
+      const endDrag = () => {
+        if (!dragging) return;
+        dragging = false;
+        videoMini.style.transition = '';
+        saveVidPrefs();
+      };
+      videoMiniBar.addEventListener('pointerup', endDrag);
+      videoMiniBar.addEventListener('pointercancel', endDrag);
+    }
+
+    if (videoMiniResize && videoMini) {
+      let resizing = false, rx = 0, rw = 260;
+      videoMiniResize.addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+        resizing = true;
+        rx = e.clientX;
+        rw = videoMini.getBoundingClientRect().width || 260;
+        videoMini.style.transition = 'none';
+        try { videoMiniResize.setPointerCapture(e.pointerId); } catch {}
+      });
+      videoMiniResize.addEventListener('pointermove', (e) => {
+        if (!resizing) return;
+        const maxW = Math.max(180, window.innerWidth - 16);
+        const nw = Math.max(170, Math.min(540, maxW, rw + (e.clientX - rx)));
+        vidPrefs.w = Math.round(nw);
+        applyVidPrefs();
+      });
+      const endResize = () => {
+        if (!resizing) return;
+        resizing = false;
+        videoMini.style.transition = '';
+        saveVidPrefs();
+      };
+      videoMiniResize.addEventListener('pointerup', endResize);
+      videoMiniResize.addEventListener('pointercancel', endResize);
+    }
 
     function stopVideoMini() {
       videoReqSeq += 1;
@@ -1898,10 +2018,17 @@
         currentRoom &&
         currentRoom.code === nextRoom.code &&
         typeof nextRoom.version === 'number' &&
-        typeof currentRoom.version === 'number' &&
-        nextRoom.version < currentRoom.version
+        typeof currentRoom.version === 'number'
       ) {
-        return;
+        if (nextRoom.version < currentRoom.version) return;
+        if (
+          nextRoom.version === currentRoom.version &&
+          nextRoom.status === currentRoom.status &&
+          nextRoom.turn === currentRoom.turn &&
+          Boolean(nextRoom.transitioning) === Boolean(currentRoom.transitioning)
+        ) {
+          return;
+        }
       }
       currentRoom = nextRoom;
       renderRoom();
@@ -2067,16 +2194,53 @@
       }, delay);
     }
 
+    let lastStreamAliveAt = 0;
+    let syncWatchdogTimer = null;
+
+    function stopSyncWatchdog() {
+      if (syncWatchdogTimer) { clearInterval(syncWatchdogTimer); syncWatchdogTimer = null; }
+    }
+
+    function startSyncWatchdog(code) {
+      stopSyncWatchdog();
+      syncWatchdogTimer = setInterval(async () => {
+        if (!session || session.code !== code) { stopSyncWatchdog(); return; }
+        if (document.visibilityState === 'hidden') return;
+        const idleMs = Date.now() - lastStreamAliveAt;
+        // If SSE hasn't pushed a message or 10s heartbeat recently, force a fast state check!
+        if (idleMs > 2500) {
+          try {
+            const tokenParam = session?.token ? `?token=${encodeURIComponent(session.token)}` : '';
+            const r = await fetch(`/api/rooms/${code}${tokenParam}`, { signal: AbortSignal.timeout(4000) });
+            if (r.ok) {
+              const d = await r.json();
+              if (d.room) applyRoom(d.room);
+            }
+          } catch {}
+        }
+        // If SSE has been silently dead > 12s, tear down and reconnect it cleanly
+        if (idleMs > 12000 && (!eventSource || eventSource.readyState !== EventSource.CONNECTING)) {
+          connectStream(code);
+        }
+      }, 2500);
+    }
+
     function connectStream(code) {
       if (eventSource) { eventSource.close(); eventSource = null; }
       stopFallbackPoll();
+      lastStreamAliveAt = Date.now();
       const tokenParam = session?.token ? `?token=${encodeURIComponent(session.token)}` : '';
       try {
         eventSource = new EventSource(`/api/rooms/${code}/events${tokenParam}`);
         eventSource.onopen = () => {
+          lastStreamAliveAt = Date.now();
           stopFallbackPoll();
         };
+        eventSource.addEventListener('hb', () => {
+          lastStreamAliveAt = Date.now();
+        });
         eventSource.onmessage = (ev) => {
+          lastStreamAliveAt = Date.now();
           try { applyRoom(JSON.parse(ev.data)); } catch {}
         };
         eventSource.onerror = () => {
@@ -2085,6 +2249,7 @@
       } catch {
         scheduleFallbackPoll(code);
       }
+      startSyncWatchdog(code);
     }
 
     async function resyncRoom() {
@@ -2101,7 +2266,7 @@
           if (d.room) applyRoom(d.room);
         }
       } catch {}
-      if (!eventSource || eventSource.readyState === EventSource.CLOSED) {
+      if (!eventSource || eventSource.readyState === EventSource.CLOSED || (Date.now() - lastStreamAliveAt > 12000)) {
         connectStream(code);
       }
     }
