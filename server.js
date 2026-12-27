@@ -291,8 +291,7 @@ const CHENNAI_AREAS = [
   { key: 't_nagar', name: 'T. Nagar', lat: 13.0418, lon: 80.2341 },
   { key: 'alwarpet', name: 'Alwarpet', lat: 13.0335, lon: 80.2500 },
   { key: 'mylapore', name: 'Mylapore', lat: 13.0368, lon: 80.2676 },
-  { key: 'adyar', name: 'Adyar', lat: 13.0012, lon: 80.2565 },
-  { key: 'besant_nagar', name: 'Besant Nagar', lat: 13.0002, lon: 80.2668 },
+  { key: 'adyar_besant_nagar', name: 'Adyar & Besant Nagar', lat: 13.0008, lon: 80.2615 },
   { key: 'guindy', name: 'Guindy', lat: 13.0067, lon: 80.2206 },
   { key: 'velachery', name: 'Velachery', lat: 12.9815, lon: 80.2180 },
 ];
