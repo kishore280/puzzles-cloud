@@ -11,7 +11,7 @@ const INDEX_PATH = path.join(__dirname, 'public', 'index.html');
 const indexHtml = fs.readFileSync(INDEX_PATH, 'utf8');
 
 const UA = 'puzzles-cloud-game/1.0 (https://puzzles.cloud.run)';
-const MAX_PLAYERS = 5;
+const MAX_PLAYERS = 8;
 const AVATARS = ['🦊', '🐯', '🦁', '🐘', '🦏', '🦛', '🐼', '🐸', '🦉', '🐙', '🦄', '🐲', '🐧', '🐬'];
 const PLAYER_COLORS = [
   { name: 'teal', bg: '#e3f5ef', border: '#177e63', ink: '#0d5441' },
@@ -19,6 +19,9 @@ const PLAYER_COLORS = [
   { name: 'amber', bg: '#fff3d6', border: '#c27b0a', ink: '#734700' },
   { name: 'plum', bg: '#f4eafa', border: '#8745b5', ink: '#57277a' },
   { name: 'coral', bg: '#fdebe6', border: '#cf4826', ink: '#852911' },
+  { name: 'sky', bg: '#e6f4fe', border: '#0f74a8', ink: '#0b4b6d' },
+  { name: 'rose', bg: '#fde8f0', border: '#be2f6d', ink: '#7c1a45' },
+  { name: 'olive', bg: '#eff5df', border: '#5e7f1c', ink: '#3b520f' },
 ];
 
 // --- Live Song Groups (Deezer primary, iTunes fallback) ---
@@ -2607,5 +2610,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`puzzles table party (up to 5 players) ready at http://localhost:${PORT}`);
+  console.log(`puzzles table party (up to 8 players) ready at http://localhost:${PORT}`);
 });

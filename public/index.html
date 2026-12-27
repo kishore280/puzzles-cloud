@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Puzzles — Category Rush</title>
-  <meta name="description" content="Multiplayer Tamil & Indian movie and music trivia elimination game. 18 cards, 6 traps, up to 5 players." />
+  <meta name="description" content="Multiplayer Tamil & Indian movie and music trivia elimination game. 18 cards, 6 traps, up to 8 players." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700;12..96,800&family=IBM+Plex+Mono:wght@600;700&display=swap" rel="stylesheet" />
@@ -1147,7 +1147,7 @@
     <main id="lobbyView" style="display:flex; flex-direction:column; gap:1rem;">
       <div class="hero">
         <h1>Pick the real ones. Dodge the bombs.</h1>
-        <p>Live Tamil &amp; Indian cinema and music decks for 2 to 5 players. 18 cards on the table, 6 bombs hidden — last player standing takes the round.</p>
+        <p>Live Tamil &amp; Indian cinema and music decks for 2 to 8 players. 18 cards on the table, 6 bombs hidden — last player standing takes the round.</p>
       </div>
 
       <div class="join-bar">
@@ -1324,7 +1324,7 @@
       <!-- WAITING ROOM (NO SPOILERS) -->
       <div class="waiting-panel hidden" id="waitingCard">
         <h3 id="waitingHeadline">Waiting for players to join</h3>
-        <p id="waitingSub">Cards remain hidden until the host starts the round. Share the room code above — up to 5 players can join.</p>
+        <p id="waitingSub">Cards remain hidden until the host starts the round. Share the room code above — up to 8 players can join.</p>
         <div class="actions" style="justify-content:center; margin-top:0.35rem;">
           <button type="button" class="btn-primary hidden" id="hostStartBtn" disabled>Waiting for 2+ players</button>
           <button type="button" class="btn-secondary hidden" id="addBotBtn">Add bot</button>
@@ -1422,7 +1422,7 @@
     const dealBanner = document.getElementById('dealBanner');
     const quickDeckRow = document.getElementById('quickDeckRow');
 
-    let catalog = { avatars: ['🦊', '🐯', '🦁', '🐘', '🦏', '🦛', '🐼', '🐸', '🦉', '🐙', '🦄', '🐲', '🐧', '🐬'], maxPlayers: 5, movies: [], songs: [], science: [] };
+    let catalog = { avatars: ['🦊', '🐯', '🦁', '🐘', '🦏', '🦛', '🐼', '🐸', '🦉', '🐙', '🦄', '🐲', '🐧', '🐬'], maxPlayers: 8, movies: [], songs: [], science: [] };
     let savedPrefs = {};
     try { savedPrefs = JSON.parse(localStorage.getItem('tp_prefs') || '{}') || {}; } catch {}
     function savePrefs(patch) {
@@ -2344,7 +2344,7 @@
       const isLocal = Boolean(r.localMode);
       const mySlot = session ? session.slot : -1;
       const isHost = mySlot === 0;
-      const maxP = r.maxPlayers || 5;
+      const maxP = r.maxPlayers || 8;
 
       if (prevPlayerCount > 0 && r.players.length > prevPlayerCount) playTone('join');
       const pickedNow = r.options.filter((o) => o.pickedBy !== null).length;
@@ -2963,9 +2963,9 @@
         showView('game');
         applyRoom(data.room);
         connectStream(code);
-      } else if (currentRoom.status === 'waiting' && currentRoom.players.length < (currentRoom.maxPlayers || 5)) {
+      } else if (currentRoom.status === 'waiting' && currentRoom.players.length < (currentRoom.maxPlayers || 8)) {
         document.getElementById('joinTitle').textContent = `Join ${currentRoom.players[0].name}'s table`;
-        document.getElementById('joinDesc').textContent = `${currentRoom.players.length}/${currentRoom.maxPlayers || 5} players seated. Cards stay hidden until start.`;
+        document.getElementById('joinDesc').textContent = `${currentRoom.players.length}/${currentRoom.maxPlayers || 8} players seated. Cards stay hidden until start.`;
         showView('join');
       } else {
         showView('game');
