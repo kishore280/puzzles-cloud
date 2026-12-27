@@ -2062,7 +2062,8 @@ function broadcast(code) {
   const room = rooms.get(code);
   const clients = sseClients.get(code);
   if (!room || !clients) return;
-  const payload = `data: ${JSON.stringify(serializeRoom(room))}\n\n`;
+  const snapshot = serializeRoom(room);
+  const payload = `id: ${snapshot.version}\ndata: ${JSON.stringify(snapshot)}\n\n`;
   for (const res of clients) {
     try { res.write(payload); } catch { clients.delete(res); }
   }
@@ -2333,7 +2334,14 @@ const server = http.createServer(async (req, res) => {
         }
       }
 
-      res.write(`retry: 1500\n\ndata: ${JSON.stringify(serializeRoom(room))}\n\n`);
+      const rawLastId = req.headers['last-event-id'] || url.searchParams.get('lastEventId') || '';
+      const lastSeenVersion = rawLastId !== '' ? Number.parseInt(String(rawLastId), 10) : NaN;
+      const snapshot = serializeRoom(room);
+      if (Number.isFinite(lastSeenVersion) && lastSeenVersion === snapshot.version) {
+        res.write(`retry: 1500\n\nevent: hb\ndata: 1\n\n`);
+      } else {
+        res.write(`retry: 1500\n\nid: ${snapshot.version}\ndata: ${JSON.stringify(snapshot)}\n\n`);
+      }
       const ping = setInterval(() => { try { res.write('event: hb\ndata: 1\n\n'); } catch {} }, 10000);
       req.on('close', () => {
         clearInterval(ping);

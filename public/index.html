@@ -2229,9 +2229,14 @@
       if (eventSource) { eventSource.close(); eventSource = null; }
       stopFallbackPoll();
       lastStreamAliveAt = Date.now();
-      const tokenParam = session?.token ? `?token=${encodeURIComponent(session.token)}` : '';
+      const params = new URLSearchParams();
+      if (session?.token) params.set('token', session.token);
+      if (currentRoom && currentRoom.code === code && typeof currentRoom.version === 'number') {
+        params.set('lastEventId', String(currentRoom.version));
+      }
+      const qs = params.toString() ? `?${params.toString()}` : '';
       try {
-        eventSource = new EventSource(`/api/rooms/${code}/events${tokenParam}`);
+        eventSource = new EventSource(`/api/rooms/${code}/events${qs}`);
         eventSource.onopen = () => {
           lastStreamAliveAt = Date.now();
           stopFallbackPoll();
