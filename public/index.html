@@ -728,6 +728,30 @@
     .tile.has-photo.unpicked-bomb .tile-bg::after {
       background: linear-gradient(180deg, rgba(96, 18, 34, 0.38) 0%, rgba(96, 18, 34, 0.78) 100%);
     }
+    .metro-track {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 5px;
+      z-index: 3;
+      background: var(--metro-color, #2563eb);
+      overflow: hidden;
+      pointer-events: none;
+    }
+    .metro-dot {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 28%;
+      background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.95) 55%, transparent 100%);
+      transform: translateX(-110%);
+      animation: metroRide 760ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+    @keyframes metroRide {
+      0% { transform: translateX(-110%); }
+      100% { transform: translateX(460%); }
+    }
     @media (min-width: 600px) {
       .tile {
         font-size: 0.88rem;
@@ -1471,6 +1495,70 @@
       } catch {}
     }
 
+    function metroLineColor(note) {
+      const s = String(note || '').toLowerCase();
+      if (s.startsWith('green line')) return '#16a34a';
+      if (s.startsWith('yellow line')) return '#eab308';
+      if (s.startsWith('blue line')) return '#2563eb';
+      return '#2563eb';
+    }
+
+    function playMetroChime(note, isTrap = false) {
+      if (!soundOn) return;
+      try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        const now = audioCtx.currentTime;
+
+        const ding = (freq, start, dur, vol = 0.11) => {
+          const o = audioCtx.createOscillator();
+          const g = audioCtx.createGain();
+          o.type = 'sine';
+          o.frequency.setValueAtTime(freq, now + start);
+          g.gain.setValueAtTime(0.001, now + start);
+          g.gain.linearRampToValueAtTime(vol, now + start + 0.015);
+          g.gain.exponentialRampToValueAtTime(0.001, now + start + dur);
+          o.connect(g).connect(audioCtx.destination);
+          o.start(now + start);
+          o.stop(now + start + dur + 0.02);
+        };
+
+        if (isTrap) {
+          // Metro door-closing warning beeps + quick pneumatic hiss
+          ding(880, 0.00, 0.16, 0.12);
+          ding(660, 0.20, 0.22, 0.11);
+          const bufSize = Math.floor(audioCtx.sampleRate * 0.28);
+          const buf = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
+          const data = buf.getChannelData(0);
+          for (let i = 0; i < bufSize; i++) data[i] = Math.random() * 2 - 1;
+          const noise = audioCtx.createBufferSource();
+          noise.buffer = buf;
+          const f = audioCtx.createBiquadFilter();
+          f.type = 'highpass';
+          f.frequency.setValueAtTime(2200, now + 0.34);
+          const ng = audioCtx.createGain();
+          ng.gain.setValueAtTime(0.001, now + 0.34);
+          ng.gain.linearRampToValueAtTime(0.06, now + 0.38);
+          ng.gain.exponentialRampToValueAtTime(0.001, now + 0.62);
+          noise.connect(f).connect(ng).connect(audioCtx.destination);
+          noise.start(now + 0.34);
+          noise.stop(now + 0.64);
+          return;
+        }
+
+        // Classic bright 3-note ascending station arrival chime (distinct pitch per line!)
+        const s = String(note || '').toLowerCase();
+        const chord = s.startsWith('green')
+          ? [587.33, 739.99, 880.0]   // D major
+          : s.startsWith('yellow')
+          ? [523.25, 659.25, 783.99]  // C major
+          : [659.25, 830.61, 987.77]; // E major (Blue Line)
+        ding(chord[0], 0.00, 0.42, 0.10);
+        ding(chord[1], 0.15, 0.48, 0.10);
+        ding(chord[2], 0.31, 0.72, 0.12);
+      } catch {}
+    }
+
     function playTone(type) {
       if (!soundOn) return;
       try {
@@ -2095,11 +2183,28 @@
           playSongFade(opt.preview);
         }
 
-        // Flash live Wikipedia / PokéAPI / movie poster photo (+ movie BGM or dino roar on fresh pick!)
+        // Flash live Wikipedia / PokéAPI / movie poster photo (+ movie BGM, dino roar, or metro chime!)
         if (r.category !== 'songs') {
           const isFreshPick = picked && (prevState === 'open' || prevState === 'pending') && isLastPick;
           if (isFreshPick && r.category === 'science' && /\bdinosaur\b/i.test(opt.note || '')) {
             playDinoRoar();
+          }
+          if (isFreshPick && r.category === 'metro') {
+            playMetroChime(opt.note, opt.result === 'wrong');
+          }
+          if (r.category === 'metro' && (picked || isFinished) && opt.note) {
+            let track = btn.querySelector('.metro-track');
+            if (!track) {
+              track = document.createElement('div');
+              track.className = 'metro-track';
+              track.style.setProperty('--metro-color', metroLineColor(opt.note));
+              const dot = document.createElement('div');
+              dot.className = 'metro-dot';
+              track.appendChild(dot);
+              btn.appendChild(track);
+            } else {
+              track.style.setProperty('--metro-color', metroLineColor(opt.note));
+            }
           }
           if (picked || isFatal) {
             applyTilePhoto(btn, opt, r.category, r.category === 'movies' && isFreshPick);
