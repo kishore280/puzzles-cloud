@@ -1228,6 +1228,52 @@ const rooms = new Map();
 const sseClients = new Map();
 const ROOM_TTL_MS = 3 * 60 * 60 * 1000;
 
+// --- Built-in lightweight analytics (/api/stats) + optional GA4 / Cloudflare Web Analytics ---
+const GA_MEASUREMENT_ID = /^G-[A-Z0-9]{4,20}$/i.test(process.env.GA_MEASUREMENT_ID || '') ? process.env.GA_MEASUREMENT_ID : '';
+const CF_ANALYTICS_TOKEN = /^[a-f0-9]{24,48}$/i.test(process.env.CF_ANALYTICS_TOKEN || '') ? process.env.CF_ANALYTICS_TOKEN : '';
+const STATS = {
+  startedAt: Date.now(),
+  pageViews: 0,
+  roomsCreated: 0,
+  roundsDealt: 0,
+  categoryCounts: Object.create(null),
+  deckCounts: Object.create(null),
+};
+function recordDeckPlay(pack, isNewRoom = false) {
+  if (isNewRoom) STATS.roomsCreated += 1;
+  STATS.roundsDealt += 1;
+  const cat = String(pack?.category || 'unknown');
+  const deck = String(pack?.id || cat);
+  STATS.categoryCounts[cat] = (STATS.categoryCounts[cat] || 0) + 1;
+  STATS.deckCounts[deck] = (STATS.deckCounts[deck] || 0) + 1;
+}
+function getStatsSnapshot() {
+  let liveConnections = 0;
+  for (const set of sseClients.values()) liveConnections += set.size;
+  let activePlayersInRooms = 0;
+  for (const r of rooms.values()) activePlayersInRooms += (r.players || []).filter(Boolean).length;
+  const sortObj = (obj, limit = 10) => Object.entries(obj)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, limit)
+    .map(([key, count]) => ({ key, count }));
+  return {
+    startedAt: new Date(STATS.startedAt).toISOString(),
+    uptimeMinutes: Math.max(0, Math.round((Date.now() - STATS.startedAt) / 60000)),
+    activeRooms: rooms.size,
+    activePlayersInRooms,
+    liveConnections,
+    pageViews: STATS.pageViews,
+    roomsCreated: STATS.roomsCreated,
+    roundsDealt: STATS.roundsDealt,
+    topCategories: sortObj(STATS.categoryCounts, 12),
+    topDecks: sortObj(STATS.deckCounts, 12),
+    analyticsConfigured: {
+      ga4: Boolean(GA_MEASUREMENT_ID),
+      cloudflare: Boolean(CF_ANALYTICS_TOKEN),
+    },
+  };
+}
+
 // --- Zero-dependency Firestore persistence (no-cost Starter Tier DB: puzzles-cloud-db) ---
 const FS_PROJECT = process.env.GCP_PROJECT || 'chrome-girder-73x0l';
 const FS_DB = process.env.FIRESTORE_DB || 'puzzles-cloud-db';
@@ -2411,6 +2457,10 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  if (pathname === '/api/stats' && req.method === 'GET') {
+    return sendJson(res, 200, getStatsSnapshot());
+  }
+
   if (pathname === '/api/catalog' && req.method === 'GET') {
     return sendJson(res, 200, {
       flags: FLAGS,
@@ -2535,6 +2585,7 @@ const server = http.createServer(async (req, res) => {
       updatedAt: Date.now(),
     };
     recordUsed(room, options);
+    recordDeckPlay(pack, true);
     if (instantStart) scheduleTurnTimeout(room);
     rooms.set(code, room);
     persistRoom(room);
@@ -2848,6 +2899,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       room.pack = nextPack;
+      recordDeckPlay(nextPack, false);
       room.transitioning = false;
       room.transitionLabel = null;
       room.firstTurn = (room.firstTurn + 1) % room.players.length;
@@ -2890,8 +2942,21 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (pathname === '/' || pathname === '/index.html') {
+    STATS.pageViews += 1;
+    let html = indexHtml;
+    if (GA_MEASUREMENT_ID || CF_ANALYTICS_TOKEN) {
+      const tags = [];
+      if (GA_MEASUREMENT_ID) {
+        tags.push(`<script async src="https://www.googletagmanager.com/gtag/js?id=${GA_MEASUREMENT_ID}"></script>`);
+        tags.push(`<script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','${GA_MEASUREMENT_ID}');</script>`);
+      }
+      if (CF_ANALYTICS_TOKEN) {
+        tags.push(`<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"${CF_ANALYTICS_TOKEN}"}'></script>`);
+      }
+      html = html.replace('</head>', `${tags.join('\n')}\n</head>`);
+    }
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
-    res.end(indexHtml);
+    res.end(html);
     return;
   }
 
