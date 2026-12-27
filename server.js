@@ -1136,8 +1136,8 @@ async function fetchAlivePool(deck, isDead) {
 
   const isGlobal = deck.key === 'global_alive';
   const baseWhere = isGlobal
-    ? `?p wdt:P31 wd:Q5 ; ${deck.countryClause} wdt:P569 ?birth ; wikibase:sitelinks ?sitelinks .`
-    : `?p wdt:P31 wd:Q5 ; wdt:P106 wd:Q33999 ; ${deck.countryClause} wdt:P569 ?birth ; wikibase:sitelinks ?sitelinks .`;
+    ? `?p wdt:P31 wd:Q5 . ${deck.countryClause} ?p wdt:P569 ?birth ; wikibase:sitelinks ?sitelinks .`
+    : `?p wdt:P31 wd:Q5 ; wdt:P106 wd:Q33999 . ${deck.countryClause} ?p wdt:P569 ?birth ; wikibase:sitelinks ?sitelinks .`;
 
   const sparql = isDead
     ? `SELECT ?p ?pLabel ?birthYear ?deathYear ?sitelinks WHERE {
