@@ -1187,9 +1187,15 @@
     const dealBanner = document.getElementById('dealBanner');
     const quickDeckRow = document.getElementById('quickDeckRow');
 
-    let catalog = { avatars: ['🦊', '🐯', '🦁', '🐘', '🐼', '🐸', '🦉', '🐙', '🦄', '🐲', '🐧', '🐬'], maxPlayers: 5, movies: [], songs: [], science: [] };
-    let hostAvatar = '🦊';
-    let joinAvatar = '🐯';
+    let catalog = { avatars: ['🦊', '🐯', '🦁', '🐘', '🦏', '🦛', '🐼', '🐸', '🦉', '🐙', '🦄', '🐲', '🐧', '🐬'], maxPlayers: 5, movies: [], songs: [], science: [] };
+    let savedPrefs = {};
+    try { savedPrefs = JSON.parse(localStorage.getItem('tp_prefs') || '{}') || {}; } catch {}
+    function savePrefs(patch) {
+      savedPrefs = { ...savedPrefs, ...patch };
+      try { localStorage.setItem('tp_prefs', JSON.stringify(savedPrefs)); } catch {}
+    }
+    let hostAvatar = savedPrefs.avatar || '🦊';
+    let joinAvatar = savedPrefs.avatar || '🐯';
     let activeCat = 'movie';
     let activeGroup = 'tamil_actors';
     let selectedSubject = '__random__';
@@ -1260,7 +1266,9 @@
       '🦊': { style: 'adventurer', seed: 'Reynard' },
       '🐯': { style: 'adventurer', seed: 'Raja' },
       '🦁': { style: 'adventurer', seed: 'Simha' },
-      '🐘': { style: 'bottts-neutral', seed: 'Gaja' },
+      '🐘': { style: 'fun-emoji', seed: 'Gaja' },
+      '🦏': { style: 'fun-emoji', seed: 'Tank' },
+      '🦛': { style: 'fun-emoji', seed: 'Chomp' },
       '🐼': { style: 'adventurer', seed: 'Bao' },
       '🐸': { style: 'adventurer', seed: 'Kero' },
       '🦉': { style: 'adventurer', seed: 'Athena' },
@@ -1273,8 +1281,7 @@
 
     function avatarUrl(av) {
       const m = AVATAR_SEED_MAP[av] || { style: 'adventurer', seed: encodeURIComponent(String(av || 'P')) };
-      const st = av === '🐘' ? 'fun-emoji' : m.style;
-      return `https://api.dicebear.com/9.x/${st}/svg?seed=${encodeURIComponent(m.seed)}&backgroundColor=transparent&radius=12`;
+      return `https://api.dicebear.com/9.x/${m.style}/svg?seed=${encodeURIComponent(m.seed)}&backgroundColor=transparent&radius=12`;
     }
 
     function avatarHtml(av, size = 26) {
@@ -2051,8 +2058,23 @@
         const catRes = await fetch('/api/catalog');
         catalog = await catRes.json();
       } catch {}
-      const pickHostAvatar = (av) => { hostAvatar = av; renderAvatarPicker('hostAvatarRow', hostAvatar, pickHostAvatar); };
-      const pickJoinAvatar = (av) => { joinAvatar = av; renderAvatarPicker('joinAvatarRow', joinAvatar, pickJoinAvatar); };
+      const hostNameEl = document.getElementById('hostName');
+      const joinNameEl = document.getElementById('joinName');
+      if (savedPrefs.name) {
+        hostNameEl.value = savedPrefs.name;
+        joinNameEl.value = savedPrefs.name;
+      }
+      hostNameEl.addEventListener('input', () => {
+        const v = hostNameEl.value.trim();
+        if (v) { savePrefs({ name: v }); joinNameEl.value = hostNameEl.value; }
+      });
+      joinNameEl.addEventListener('input', () => {
+        const v = joinNameEl.value.trim();
+        if (v) { savePrefs({ name: v }); hostNameEl.value = joinNameEl.value; }
+      });
+
+      const pickHostAvatar = (av) => { hostAvatar = av; joinAvatar = av; savePrefs({ avatar: av }); renderAvatarPicker('hostAvatarRow', hostAvatar, pickHostAvatar); renderAvatarPicker('joinAvatarRow', joinAvatar, pickJoinAvatar); };
+      const pickJoinAvatar = (av) => { joinAvatar = av; hostAvatar = av; savePrefs({ avatar: av }); renderAvatarPicker('joinAvatarRow', joinAvatar, pickJoinAvatar); renderAvatarPicker('hostAvatarRow', hostAvatar, pickHostAvatar); };
       renderAvatarPicker('hostAvatarRow', hostAvatar, pickHostAvatar);
       renderAvatarPicker('joinAvatarRow', joinAvatar, pickJoinAvatar);
       renderSubjects();

@@ -12,7 +12,7 @@ const indexHtml = fs.readFileSync(INDEX_PATH, 'utf8');
 
 const UA = 'puzzles-cloud-game/1.0 (https://puzzles.cloud.run)';
 const MAX_PLAYERS = 5;
-const AVATARS = ['🦊', '🐯', '🦁', '🐘', '🐼', '🐸', '🦉', '🐙', '🦄', '🐲', '🐧', '🐬'];
+const AVATARS = ['🦊', '🐯', '🦁', '🐘', '🦏', '🦛', '🐼', '🐸', '🦉', '🐙', '🦄', '🐲', '🐧', '🐬'];
 const PLAYER_COLORS = [
   { name: 'teal', bg: '#e3f5ef', border: '#177e63', ink: '#0d5441' },
   { name: 'indigo', bg: '#eaedff', border: '#3548c7', ink: '#212e8f' },
