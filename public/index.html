@@ -1240,8 +1240,12 @@
         const startAt = Date.now();
         const peakVol = 0.52;
         const fadeInMs = 450;
-        const holdEndMs = 3400;
-        const totalMs = 4800;
+        const holdEndMs = 27500;
+        const totalMs = 29500;
+
+        audio.addEventListener('ended', () => {
+          if (currentSongAudio === audio) stopSongFade();
+        });
 
         audio.play().then(() => {
           currentSongFadeTimer = setInterval(() => {
@@ -1257,7 +1261,7 @@
             } else {
               stopSongFade();
             }
-          }, 50);
+          }, 100);
         }).catch(() => {});
       } catch {}
     }
