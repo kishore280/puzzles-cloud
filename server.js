@@ -154,19 +154,65 @@ const SCIENCE_DECKS = [
 
 const scienceCache = new Map(); // key -> { ts, items: [{ text, note, normKey }] }
 const inFlight = new Map(); // singleflight: key -> Promise
+const circuitBreakers = new Map(); // host -> { failures, openUntil, halfOpen }
+
+function logEvent(level, event, meta = {}) {
+  try {
+    console.log(JSON.stringify({ severity: level, event, ts: new Date().toISOString(), ...meta }));
+  } catch {}
+}
+
+function getBreaker(host) {
+  let b = circuitBreakers.get(host);
+  if (!b) { b = { failures: 0, openUntil: 0, halfOpen: false }; circuitBreakers.set(host, b); }
+  return b;
+}
 
 async function fetchWithResilience(url, options = {}, { timeoutMs = 8500, retries = 2, baseDelayMs = 240 } = {}) {
+  let host = 'unknown';
+  try { host = new URL(url).host; } catch {}
+  const breaker = getBreaker(host);
+  if (breaker.openUntil > Date.now()) {
+    throw new Error(`Circuit open for ${host}`);
+  }
+  if (breaker.openUntil > 0 && breaker.openUntil <= Date.now()) {
+    breaker.halfOpen = true;
+  }
+
   let lastErr;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
       const res = await fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs) });
-      if (res.ok) return res;
+      if (res.ok) {
+        if (breaker.failures > 0 || breaker.openUntil > 0) {
+          breaker.failures = 0; breaker.openUntil = 0; breaker.halfOpen = false;
+        }
+        return res;
+      }
       const retryable = res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504;
-      if (!retryable || attempt === retries) return res;
+      if (!retryable || attempt === retries) {
+        if (retryable) {
+          breaker.failures += 1;
+          if (breaker.failures >= 4 || breaker.halfOpen) {
+            breaker.openUntil = Date.now() + 25000;
+            breaker.halfOpen = false;
+            logEvent('WARNING', 'circuit_open', { host, status: res.status, failures: breaker.failures });
+          }
+        }
+        return res;
+      }
       lastErr = new Error(`Upstream HTTP ${res.status}`);
     } catch (e) {
       lastErr = e;
-      if (attempt === retries) throw lastErr;
+      if (attempt === retries) {
+        breaker.failures += 1;
+        if (breaker.failures >= 4 || breaker.halfOpen) {
+          breaker.openUntil = Date.now() + 25000;
+          breaker.halfOpen = false;
+          logEvent('WARNING', 'circuit_open', { host, err: e.message, failures: breaker.failures });
+        }
+        throw lastErr;
+      }
     }
     // Exponential backoff with full jitter (Google SRE Book)
     const delay = Math.round(Math.random() * baseDelayMs * (2 ** attempt));
@@ -412,55 +458,74 @@ async function fetchPostpassCafes(cityKey, bbox) {
   const cached = cafeCache.get(cityKey);
   if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.items;
 
-  const [minLon, minLat, maxLon, maxLat] = bbox;
-  const sql = `SELECT tags->>'name' AS name, geom FROM postpass_point WHERE tags ? 'name' AND (tags->>'amenity'='cafe' OR tags->>'shop' IN ('bakery','coffee','tea','confectionery') OR tags->>'cuisine' ~* '(coffee|cafe|tea|bakery|dessert)' OR (tags->>'amenity' IN ('restaurant','fast_food','ice_cream') AND tags->>'name' ~* '(cafe|coffee|brew|roast|chai|bistro|tea|bake|cake|dessert|waffle|shake|lounge|house)')) AND ST_Within(geom, ST_MakeEnvelope(${minLon},${minLat},${maxLon},${maxLat},4326)) LIMIT 1200`;
-  const res = await fetch('https://postpass.geofabrik.de/api/0.2/interpreter', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
-    body: 'data=' + encodeURIComponent(sql),
-    signal: AbortSignal.timeout(11000),
-  });
-  if (!res.ok) throw new Error(`Cafe lookup failed (${res.status})`);
-  const data = await res.json();
+  return singleflight(`postpass:${cityKey}`, async () => {
+    const again = cafeCache.get(cityKey);
+    if (again && Date.now() - again.ts < CACHE_TTL_MS) return again.items;
 
-  // First pass: count how many distinct areas each name shows up in (drop multi-branch names)
-  const nameAreas = new Map();
-  const rawList = [];
-  for (const f of data.features || []) {
-    const name = cleanCafeName(f.properties?.name);
-    if (!name || !f.geometry?.coordinates) continue;
-    const nk = normalizeKey(name);
-    if (!nk) continue;
-    const [lon, lat] = f.geometry.coordinates;
-    if (cityKey === 'chennai') {
-      let best = null;
-      let bestD = 999;
-      for (const a of CHENNAI_AREAS) {
-        const d = haversineKm(lat, lon, a.lat, a.lon);
-        if (d < bestD) { bestD = d; best = a; }
+    const [minLon, minLat, maxLon, maxLat] = bbox;
+    const sql = `SELECT tags->>'name' AS name, geom FROM postpass_point WHERE tags ? 'name' AND (tags->>'amenity'='cafe' OR tags->>'shop' IN ('bakery','coffee','tea','confectionery') OR tags->>'cuisine' ~* '(coffee|cafe|tea|bakery|dessert)' OR (tags->>'amenity' IN ('restaurant','fast_food','ice_cream') AND tags->>'name' ~* '(cafe|coffee|brew|roast|chai|bistro|tea|bake|cake|dessert|waffle|shake|lounge|house)')) AND ST_Within(geom, ST_MakeEnvelope(${minLon},${minLat},${maxLon},${maxLat},4326)) LIMIT 1200`;
+    try {
+      const res = await fetchWithResilience(
+        'https://postpass.geofabrik.de/api/0.2/interpreter',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
+          body: 'data=' + encodeURIComponent(sql),
+        },
+        { timeoutMs: 11000, retries: 2 }
+      );
+      if (!res.ok) throw new Error(`Cafe lookup failed (${res.status})`);
+      const data = await res.json();
+
+      // First pass: count how many distinct areas each name shows up in (drop multi-branch names)
+      const nameAreas = new Map();
+      const rawList = [];
+      for (const f of data.features || []) {
+        const name = cleanCafeName(f.properties?.name);
+        if (!name || !f.geometry?.coordinates) continue;
+        const nk = normalizeKey(name);
+        if (!nk) continue;
+        const [lon, lat] = f.geometry.coordinates;
+        if (cityKey === 'chennai') {
+          let best = null;
+          let bestD = 999;
+          for (const a of CHENNAI_AREAS) {
+            const d = haversineKm(lat, lon, a.lat, a.lon);
+            if (d < bestD) { bestD = d; best = a; }
+          }
+          if (!best || bestD > 2.8) continue;
+          if (!nameAreas.has(nk)) nameAreas.set(nk, new Set());
+          nameAreas.get(nk).add(best.key);
+          rawList.push({ text: name, area: best.name, areaKey: best.key, lat, lon, km: bestD, normKey: nk });
+        } else {
+          rawList.push({ text: name, area: 'Bengaluru', areaKey: 'blr', lat, lon, km: 0, normKey: nk });
+        }
       }
-      if (!best || bestD > 2.8) continue;
-      if (!nameAreas.has(nk)) nameAreas.set(nk, new Set());
-      nameAreas.get(nk).add(best.key);
-      rawList.push({ text: name, area: best.name, areaKey: best.key, lat, lon, km: bestD, normKey: nk });
-    } else {
-      rawList.push({ text: name, area: 'Bengaluru', areaKey: 'blr', lat, lon, km: 0, normKey: nk });
-    }
-  }
 
-  const seen = new Set();
-  const items = [];
-  for (const x of rawList) {
-    if (cityKey === 'chennai' && (nameAreas.get(x.normKey)?.size || 0) > 1) continue; // skip multi-neighborhood chains
-    if (seen.has(x.normKey)) continue;
-    seen.add(x.normKey);
-    items.push({
-      ...x,
-      note: cityKey === 'chennai' ? `${x.area} (${x.km.toFixed(1)}km)` : 'Bengaluru cafe',
-    });
-  }
-  if (items.length > 0) cafeCache.set(cityKey, { ts: Date.now(), items });
-  return items;
+      const seen = new Set();
+      const items = [];
+      for (const x of rawList) {
+        if (cityKey === 'chennai' && (nameAreas.get(x.normKey)?.size || 0) > 1) continue; // skip multi-neighborhood chains
+        if (seen.has(x.normKey)) continue;
+        seen.add(x.normKey);
+        items.push({
+          ...x,
+          note: cityKey === 'chennai' ? `${x.area} (${x.km.toFixed(1)}km)` : 'Bengaluru cafe',
+        });
+      }
+      if (items.length > 0) {
+        cafeCache.set(cityKey, { ts: Date.now(), items });
+        return items;
+      }
+      return cached?.items || items;
+    } catch (e) {
+      if (cached?.items?.length) {
+        logEvent('WARNING', 'stale_cache_served', { cache: 'cafe', key: cityKey, err: e.message });
+        return cached.items;
+      }
+      throw e;
+    }
+  });
 }
 
 async function buildLiveCafePack({ deckKey, usedKeys = new Set() }) {
@@ -535,9 +600,13 @@ async function fetchWikidataPairs(deckKey) {
   const cached = celebCache.get(deckKey);
   if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.pairs;
 
-  let sparql;
-  if (deckKey === 'south_couples') {
-    sparql = `SELECT DISTINCT ?aLabel ?bLabel ?end WHERE {
+  return singleflight(`celeb:${deckKey}`, async () => {
+    const again = celebCache.get(deckKey);
+    if (again && Date.now() - again.ts < CACHE_TTL_MS) return again.pairs;
+
+    let sparql;
+    if (deckKey === 'south_couples') {
+      sparql = `SELECT DISTINCT ?aLabel ?bLabel ?end WHERE {
       ?a wdt:P27 wd:Q668; wdt:P106 wd:Q33999; wdt:P1412 ?lang; p:P26 ?st.
       VALUES ?lang { wd:Q5885 wd:Q8097 wd:Q36236 wd:Q33673 }
       ?st ps:P26 ?b.
@@ -546,8 +615,8 @@ async function fetchWikidataPairs(deckKey) {
       FILTER(STR(?a) < STR(?b))
       SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
     } LIMIT 120`;
-  } else if (deckKey === 'indian_couples') {
-    sparql = `SELECT DISTINCT ?aLabel ?bLabel ?end WHERE {
+    } else if (deckKey === 'indian_couples') {
+      sparql = `SELECT DISTINCT ?aLabel ?bLabel ?end WHERE {
       ?a wdt:P27 wd:Q668; wdt:P106 wd:Q33999; p:P26 ?st.
       ?st ps:P26 ?b.
       ?b wdt:P106 wd:Q33999.
@@ -555,42 +624,54 @@ async function fetchWikidataPairs(deckKey) {
       FILTER(STR(?a) < STR(?b))
       SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
     } LIMIT 160`;
-  } else {
-    sparql = `SELECT DISTINCT ?aLabel ?bLabel WHERE {
+    } else {
+      sparql = `SELECT DISTINCT ?aLabel ?bLabel WHERE {
       ?a wdt:P27 wd:Q668; wdt:P106 wd:Q33999.
       { ?a wdt:P22 ?b. } UNION { ?a wdt:P25 ?b. }
       ?b wdt:P106 wd:Q33999.
       SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
     } LIMIT 140`;
-  }
+    }
 
-  const url = `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`;
-  const res = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(9000) });
-  if (!res.ok) throw new Error(`Wikidata relationships failed (${res.status})`);
-  const data = await res.json();
+    const url = `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`;
+    try {
+      const res = await fetchWithResilience(url, { headers: { 'User-Agent': UA } }, { timeoutMs: 9000, retries: 2 });
+      if (!res.ok) throw new Error(`Wikidata relationships failed (${res.status})`);
+      const data = await res.json();
 
-  const seen = new Set();
-  const pairs = [];
-  for (const b of data.results?.bindings || []) {
-    const a = shortCelebName(b.aLabel?.value);
-    const c = shortCelebName(b.bLabel?.value);
-    if (!a || !c || /^Q\d+$/.test(a) || /^Q\d+$/.test(c)) continue;
-    if (a.length < 3 || c.length < 3 || a.length > 26 || c.length > 26) continue;
-    if (normalizeKey(a) === normalizeKey(c)) continue;
-    const key = [normalizeKey(a), normalizeKey(c)].sort().join('|');
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const ended = Boolean(b.end?.value);
-    const note =
-      deckKey === 'cinema_family'
-        ? `Parent & child`
-        : ended
-        ? `Former / past couple`
-        : `Real couple`;
-    pairs.push({ a, b: c, text: `${a} & ${c}`, note, normKey: key });
-  }
-  if (pairs.length > 0) celebCache.set(deckKey, { ts: Date.now(), pairs });
-  return pairs;
+      const seen = new Set();
+      const pairs = [];
+      for (const b of data.results?.bindings || []) {
+        const a = shortCelebName(b.aLabel?.value);
+        const c = shortCelebName(b.bLabel?.value);
+        if (!a || !c || /^Q\d+$/.test(a) || /^Q\d+$/.test(c)) continue;
+        if (a.length < 3 || c.length < 3 || a.length > 26 || c.length > 26) continue;
+        if (normalizeKey(a) === normalizeKey(c)) continue;
+        const key = [normalizeKey(a), normalizeKey(c)].sort().join('|');
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const ended = Boolean(b.end?.value);
+        const note =
+          deckKey === 'cinema_family'
+            ? `Parent & child`
+            : ended
+            ? `Former / past couple`
+            : `Real couple`;
+        pairs.push({ a, b: c, text: `${a} & ${c}`, note, normKey: key });
+      }
+      if (pairs.length > 0) {
+        celebCache.set(deckKey, { ts: Date.now(), pairs });
+        return pairs;
+      }
+      return cached?.pairs || pairs;
+    } catch (e) {
+      if (cached?.pairs?.length) {
+        logEvent('WARNING', 'stale_cache_served', { cache: 'celeb', key: deckKey, err: e.message });
+        return cached.pairs;
+      }
+      throw e;
+    }
+  });
 }
 
 async function buildLiveCelebPack({ deckKey, usedKeys = new Set() }) {
@@ -656,67 +737,84 @@ async function fetchIplPlayers(team) {
   const cached = iplCache.get(team.key);
   if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.players;
 
-  const seen = new Set();
-  const players = [];
-  const addPlayer = (rawName) => {
-    const name = String(rawName || '').replace(/\s*\(.*?\)\s*/g, '').trim();
-    if (!name || name.length < 4 || name.length > 28 || !/\s/.test(name)) return;
-    if (/^(flagicon|File:|Image:|Category:|Left-arm|Right-arm|Right-handed|Left-handed|Batsman|Batter|Bowler|All-rounder|Wicket-keeper|Captain|Vice-captain|Retained|Auction|Traded|\d{4}|₹|India|Australia|England|South Africa|New Zealand|West Indies|Sri Lanka|Afghanistan|Bangladesh|Zimbabwe|Nepal|Ireland)/i.test(name)) return;
-    if (/^(Chennai|Mumbai|Royal|Kolkata|Sunrisers|Rajasthan|Gujarat|Punjab|Delhi|Lucknow|Indian|Tamil|Karnataka)/i.test(name)) return;
-    const nk = normalizeKey(name);
-    if (!nk || seen.has(nk)) return;
-    seen.add(nk);
-    players.push({ text: name, note: `${team.key} (IPL 2026)`, normKey: nk });
-  };
+  return singleflight(`ipl:${team.key}`, async () => {
+    const again = iplCache.get(team.key);
+    if (again && Date.now() - again.ts < CACHE_TTL_MS) return again.players;
 
-  // Primary: exact 2026 squad from Wikipedia
-  try {
-    const u = `https://en.wikipedia.org/w/api.php?action=query&titles=${encodeURIComponent(team.wiki)}&prop=revisions&rvprop=content&format=json&rvslots=main`;
-    const r = await fetch(u, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(9000) });
-    if (r.ok) {
-      const d = await r.json();
-      const page = Object.values(d.query?.pages || {})[0];
-      const wt = page?.revisions?.[0]?.slots?.main?.['*'] || '';
-      const secIdx = wt.search(/==\s*Squad\s*==/i);
-      if (secIdx !== -1) {
-        const slice = wt.slice(secIdx, secIdx + 14000);
-        const endIdx = slice.slice(10).search(/\n==[^=]/);
-        const squadText = endIdx > 0 ? slice.slice(0, endIdx + 10) : slice;
-        for (const line of squadText.split('\n')) {
-          const m = line.match(/\|\s*(?:data-sort-value="[^"]*"\s*\|\s*)?\[\[([^|\]]+?)(?:\|([^\]]+?))?\]\]/);
-          if (m) addPlayer(m[2] || m[1]);
+    const seen = new Set();
+    const players = [];
+    const addPlayer = (rawName) => {
+      const name = String(rawName || '').replace(/\s*\(.*?\)\s*/g, '').trim();
+      if (!name || name.length < 4 || name.length > 28 || !/\s/.test(name)) return;
+      if (/^(flagicon|File:|Image:|Category:|Left-arm|Right-arm|Right-handed|Left-handed|Batsman|Batter|Bowler|All-rounder|Wicket-keeper|Captain|Vice-captain|Retained|Auction|Traded|\d{4}|₹|India|Australia|England|South Africa|New Zealand|West Indies|Sri Lanka|Afghanistan|Bangladesh|Zimbabwe|Nepal|Ireland)/i.test(name)) return;
+      if (/^(Chennai|Mumbai|Royal|Kolkata|Sunrisers|Rajasthan|Gujarat|Punjab|Delhi|Lucknow|Indian|Tamil|Karnataka)/i.test(name)) return;
+      const nk = normalizeKey(name);
+      if (!nk || seen.has(nk)) return;
+      seen.add(nk);
+      players.push({ text: name, note: `${team.key} (IPL 2026)`, normKey: nk });
+    };
+
+    // Primary: exact 2026 squad from Wikipedia
+    try {
+      const u = `https://en.wikipedia.org/w/api.php?action=query&titles=${encodeURIComponent(team.wiki)}&prop=revisions&rvprop=content&format=json&rvslots=main`;
+      const r = await fetchWithResilience(u, { headers: { 'User-Agent': UA } }, { timeoutMs: 9000, retries: 2 });
+      if (r.ok) {
+        const d = await r.json();
+        const page = Object.values(d.query?.pages || {})[0];
+        const wt = page?.revisions?.[0]?.slots?.main?.['*'] || '';
+        const secIdx = wt.search(/==\s*Squad\s*==/i);
+        if (secIdx !== -1) {
+          const slice = wt.slice(secIdx, secIdx + 14000);
+          const endIdx = slice.slice(10).search(/\n==[^=]/);
+          const squadText = endIdx > 0 ? slice.slice(0, endIdx + 10) : slice;
+          for (const line of squadText.split('\n')) {
+            const m = line.match(/\|\s*(?:data-sort-value="[^"]*"\s*\|\s*)?\[\[([^|\]]+?)(?:\|([^\]]+?))?\]\]/);
+            if (m) addPlayer(m[2] || m[1]);
+          }
         }
+      }
+    } catch (e) {
+      logEvent('WARNING', 'ipl_wiki_failed', { team: team.key, err: e.message });
+    }
+
+    // Fallback only if Wikipedia returned fewer than 12 players: active Wikidata roster (no end date, start >= 2023)
+    if (players.length < 12) {
+      try {
+        const sparql = `SELECT DISTINCT ?pLabel WHERE {
+          ?p p:P54 ?st.
+          ?st ps:P54 wd:${team.qid}.
+          FILTER NOT EXISTS { ?st pq:P582 ?end. }
+          OPTIONAL { ?st pq:P580 ?start. }
+          FILTER(!BOUND(?start) || YEAR(?start) >= 2023)
+          SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+        } LIMIT 60`;
+        const res = await fetchWithResilience(
+          `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`,
+          { headers: { 'User-Agent': UA } },
+          { timeoutMs: 9000, retries: 2 }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          for (const b of data.results?.bindings || []) {
+            const n = b.pLabel?.value;
+            if (n && !/^Q\d+$/.test(n)) addPlayer(n);
+          }
+        }
+      } catch (e) {
+        logEvent('WARNING', 'ipl_wikidata_failed', { team: team.key, err: e.message });
       }
     }
-  } catch {}
 
-  // Fallback only if Wikipedia returned fewer than 12 players: active Wikidata roster (no end date, start >= 2023)
-  if (players.length < 12) {
-    try {
-      const sparql = `SELECT DISTINCT ?pLabel WHERE {
-        ?p p:P54 ?st.
-        ?st ps:P54 wd:${team.qid}.
-        FILTER NOT EXISTS { ?st pq:P582 ?end. }
-        OPTIONAL { ?st pq:P580 ?start. }
-        FILTER(!BOUND(?start) || YEAR(?start) >= 2023)
-        SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
-      } LIMIT 60`;
-      const res = await fetch(`https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`, {
-        headers: { 'User-Agent': UA },
-        signal: AbortSignal.timeout(9000),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        for (const b of data.results?.bindings || []) {
-          const n = b.pLabel?.value;
-          if (n && !/^Q\d+$/.test(n)) addPlayer(n);
-        }
-      }
-    } catch {}
-  }
-
-  if (players.length > 0) iplCache.set(team.key, { ts: Date.now(), players });
-  return players;
+    if (players.length > 0) {
+      iplCache.set(team.key, { ts: Date.now(), players });
+      return players;
+    }
+    if (cached?.players?.length) {
+      logEvent('WARNING', 'stale_cache_served', { cache: 'ipl', key: team.key });
+      return cached.players;
+    }
+    return players;
+  });
 }
 
 async function buildLiveIplPack({ teamKey, usedKeys = new Set() }) {
@@ -776,36 +874,52 @@ async function fetchChennaiMetroByLine() {
   const cached = metroCache.get('all');
   if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.lines;
 
-  const sparql = `SELECT DISTINCT ?stLabel ?lineLabel WHERE {
-    ?st wdt:P16 wd:Q1639576; wdt:P81 ?line.
-    SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
-  } LIMIT 300`;
-  const url = `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`;
-  const res = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(9000) });
-  if (!res.ok) throw new Error(`Metro lookup failed (${res.status})`);
-  const data = await res.json();
+  return singleflight('metro:all', async () => {
+    const again = metroCache.get('all');
+    if (again && Date.now() - again.ts < CACHE_TTL_MS) return again.lines;
 
-  const stationLines = new Map(); // normKey -> { text, lines: Set }
-  for (const b of data.results?.bindings || []) {
-    const rawSt = String(b.stLabel?.value || '').replace(/\s*metro\s*station$/i, '').trim();
-    const rawLine = String(b.lineLabel?.value || '').replace(/\s*\(Chennai Metro\)$/i, '').trim();
-    if (!rawSt || !rawLine || /^Q\d+$/.test(rawSt) || /^Q\d+$/.test(rawLine)) continue;
-    const nk = normalizeKey(rawSt);
-    if (!nk) continue;
-    if (!stationLines.has(nk)) stationLines.set(nk, { text: rawSt, lines: new Set(), normKey: nk });
-    stationLines.get(nk).lines.add(rawLine);
-  }
+    const sparql = `SELECT DISTINCT ?stLabel ?lineLabel WHERE {
+      ?st wdt:P16 wd:Q1639576; wdt:P81 ?line.
+      SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+    } LIMIT 300`;
+    const url = `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`;
+    try {
+      const res = await fetchWithResilience(url, { headers: { 'User-Agent': UA } }, { timeoutMs: 9000, retries: 2 });
+      if (!res.ok) throw new Error(`Metro lookup failed (${res.status})`);
+      const data = await res.json();
 
-  // Only keep single-line (non-interchange) stations so every Blue vs Green vs Yellow card is unambiguous!
-  const lines = {};
-  for (const st of stationLines.values()) {
-    if (st.lines.size !== 1) continue;
-    const lineName = Array.from(st.lines)[0];
-    if (!lines[lineName]) lines[lineName] = [];
-    lines[lineName].push({ text: st.text, line: lineName, normKey: st.normKey });
-  }
-  metroCache.set('all', { ts: Date.now(), lines });
-  return lines;
+      const stationLines = new Map(); // normKey -> { text, lines: Set }
+      for (const b of data.results?.bindings || []) {
+        const rawSt = String(b.stLabel?.value || '').replace(/\s*metro\s*station$/i, '').trim();
+        const rawLine = String(b.lineLabel?.value || '').replace(/\s*\(Chennai Metro\)$/i, '').trim();
+        if (!rawSt || !rawLine || /^Q\d+$/.test(rawSt) || /^Q\d+$/.test(rawLine)) continue;
+        const nk = normalizeKey(rawSt);
+        if (!nk) continue;
+        if (!stationLines.has(nk)) stationLines.set(nk, { text: rawSt, lines: new Set(), normKey: nk });
+        stationLines.get(nk).lines.add(rawLine);
+      }
+
+      // Only keep single-line (non-interchange) stations so every Blue vs Green vs Yellow card is unambiguous!
+      const lines = {};
+      for (const st of stationLines.values()) {
+        if (st.lines.size !== 1) continue;
+        const lineName = Array.from(st.lines)[0];
+        if (!lines[lineName]) lines[lineName] = [];
+        lines[lineName].push({ text: st.text, line: lineName, normKey: st.normKey });
+      }
+      if (Object.keys(lines).length > 0) {
+        metroCache.set('all', { ts: Date.now(), lines });
+        return lines;
+      }
+      return cached?.lines || lines;
+    } catch (e) {
+      if (cached?.lines && Object.keys(cached.lines).length > 0) {
+        logEvent('WARNING', 'stale_cache_served', { cache: 'metro', key: 'all', err: e.message });
+        return cached.lines;
+      }
+      throw e;
+    }
+  });
 }
 
 async function buildLiveMetroPack({ lineKey, usedKeys = new Set() }) {
@@ -907,26 +1021,54 @@ function serializeRoomForStorage(room) {
   };
 }
 
-function persistRoom(room) {
-  if (!room || !room.code) return;
-  getFsToken().then((tok) => {
+const fsWriteQueues = new Map(); // code -> { inFlight: boolean, pending: object|null }
+
+async function flushRoomWrite(code) {
+  const q = fsWriteQueues.get(code);
+  if (!q || q.inFlight || !q.pending) return;
+  q.inFlight = true;
+  const snapshot = q.pending;
+  q.pending = null;
+  try {
+    const tok = await getFsToken();
     if (!tok) return;
     const body = {
       fields: {
-        payload: { stringValue: JSON.stringify(serializeRoomForStorage(room)) },
-        updatedAtMs: { integerValue: String(room.updatedAt || Date.now()) },
+        payload: { stringValue: JSON.stringify(snapshot) },
+        updatedAtMs: { integerValue: String(snapshot.updatedAt || Date.now()) },
       },
     };
-    fetch(`${FS_BASE}/${encodeURIComponent(room.code)}`, {
+    const r = await fetch(`${FS_BASE}/${encodeURIComponent(code)}`, {
       method: 'PATCH',
       headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(4000),
-    }).catch(() => {});
-  }).catch(() => {});
+      signal: AbortSignal.timeout(4500),
+    });
+    if (!r.ok) logEvent('WARNING', 'firestore_write_failed', { code, status: r.status });
+  } catch (e) {
+    logEvent('WARNING', 'firestore_write_error', { code, err: e.message });
+  } finally {
+    q.inFlight = false;
+    if (q.pending) flushRoomWrite(code);
+    else fsWriteQueues.delete(code);
+  }
+}
+
+function persistRoom(room) {
+  if (!room || !room.code) return;
+  const code = room.code;
+  const snapshot = serializeRoomForStorage(room);
+  let q = fsWriteQueues.get(code);
+  if (!q) { q = { inFlight: false, pending: null }; fsWriteQueues.set(code, q); }
+  // Coalesce: keep only the latest version snapshot while an earlier write is in flight
+  if (!q.pending || (snapshot.version || 0) >= (q.pending.version || 0)) {
+    q.pending = snapshot;
+  }
+  flushRoomWrite(code);
 }
 
 function deleteRoomFromFirestore(code) {
+  fsWriteQueues.delete(code);
   getFsToken().then((tok) => {
     if (!tok) return;
     fetch(`${FS_BASE}/${encodeURIComponent(code)}`, {
@@ -967,7 +1109,8 @@ async function getRoomAsync(code) {
       scheduleTurnTimeout(restored);
     }
     return restored;
-  } catch {
+  } catch (e) {
+    logEvent('WARNING', 'firestore_read_error', { code, err: e.message });
     return null;
   }
 }
@@ -987,8 +1130,13 @@ function pruneMemory() {
       }
     }
   }
-  for (const [k, v] of songCache.entries()) if (now - v.ts > CACHE_TTL_MS) songCache.delete(k);
-  for (const [k, v] of movieCache.entries()) if (now - v.ts > CACHE_TTL_MS) movieCache.delete(k);
+  const caches = [songCache, movieCache, scienceCache, cafeCache, celebCache, iplCache, metroCache];
+  for (const c of caches) {
+    for (const [k, v] of c.entries()) {
+      if (now - v.ts > CACHE_TTL_MS * 4) c.delete(k); // keep stale entries up to 24h for stale-if-error
+    }
+  }
+  if (qidCache.size > 500) qidCache.clear();
 }
 setInterval(pruneMemory, 15 * 60 * 1000).unref();
 
@@ -1050,56 +1198,74 @@ async function fetchArtistSongs(artistName, country = 'IN') {
   const cached = songCache.get(key);
   if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.songs;
 
-  const seen = new Set();
-  const songs = [];
+  return singleflight(`songs:${key}`, async () => {
+    const again = songCache.get(key);
+    if (again && Date.now() - again.ts < CACHE_TTL_MS) return again.songs;
 
-  function addSong(rawTitle, rawArtist, rawAlbum, rawPreview) {
-    if (!rawTitle || !rawArtist) return;
-    if (!artistMatches(rawArtist, artistName)) return;
-    if (/\b(karaoke|instrumental|tribute|ringtone|dialogue|teaser|bgm)\b/i.test(rawTitle)) return;
-    const cleanTitle = cleanTrackTitle(rawTitle);
-    if (cleanTitle.length < 2 || cleanTitle.length > 52) return;
-    const nk = normalizeKey(cleanTitle);
-    if (!nk || seen.has(nk)) return;
-    seen.add(nk);
-    const album = cleanTrackTitle(rawAlbum || '').slice(0, 40);
-    const preview = typeof rawPreview === 'string' && rawPreview.startsWith('http') ? rawPreview : null;
-    songs.push({ text: cleanTitle, note: album || rawArtist.slice(0, 40), artist: rawArtist, preview, normKey: nk });
-  }
+    const seen = new Set();
+    const songs = [];
 
-  try {
-    const dzUrl = `https://api.deezer.com/search?q=artist:${encodeURIComponent('"' + artistName + '"')}&limit=80`;
-    const dzRes = await fetch(dzUrl, { signal: AbortSignal.timeout(6500) });
-    if (dzRes.ok) {
-      const dzData = await dzRes.json();
-      for (const item of dzData.data || []) addSong(item.title_short || item.title, item.artist?.name, item.album?.title, item.preview);
+    function addSong(rawTitle, rawArtist, rawAlbum, rawPreview) {
+      if (!rawTitle || !rawArtist) return;
+      if (!artistMatches(rawArtist, artistName)) return;
+      if (/\b(karaoke|instrumental|tribute|ringtone|dialogue|teaser|bgm)\b/i.test(rawTitle)) return;
+      const cleanTitle = cleanTrackTitle(rawTitle);
+      if (cleanTitle.length < 2 || cleanTitle.length > 52) return;
+      const nk = normalizeKey(cleanTitle);
+      if (!nk || seen.has(nk)) return;
+      seen.add(nk);
+      const album = cleanTrackTitle(rawAlbum || '').slice(0, 40);
+      const preview = typeof rawPreview === 'string' && rawPreview.startsWith('http') ? rawPreview : null;
+      songs.push({ text: cleanTitle, note: album || rawArtist.slice(0, 40), artist: rawArtist, preview, normKey: nk });
     }
-  } catch {}
 
-  if (songs.length < 10) {
     try {
-      const dzUrl2 = `https://api.deezer.com/search?q=${encodeURIComponent(artistName)}&limit=80`;
-      const dzRes2 = await fetch(dzUrl2, { signal: AbortSignal.timeout(6500) });
-      if (dzRes2.ok) {
-        const dzData2 = await dzRes2.json();
-        for (const item of dzData2.data || []) addSong(item.title_short || item.title, item.artist?.name, item.album?.title, item.preview);
+      const dzUrl = `https://api.deezer.com/search?q=artist:${encodeURIComponent('"' + artistName + '"')}&limit=80`;
+      const dzRes = await fetchWithResilience(dzUrl, {}, { timeoutMs: 6500, retries: 2 });
+      if (dzRes.ok) {
+        const dzData = await dzRes.json();
+        for (const item of dzData.data || []) addSong(item.title_short || item.title, item.artist?.name, item.album?.title, item.preview);
       }
-    } catch {}
-  }
+    } catch (e) {
+      logEvent('WARNING', 'deezer_artist_failed', { artist: artistName, err: e.message });
+    }
 
-  if (songs.length < 7) {
-    try {
-      const itUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(artistName)}&entity=song&limit=80&country=${encodeURIComponent(country)}`;
-      const itRes = await fetch(itUrl, { signal: AbortSignal.timeout(6500) });
-      if (itRes.ok) {
-        const itData = await itRes.json();
-        for (const item of itData.results || []) addSong(item.trackName, item.artistName, item.collectionName, item.previewUrl);
+    if (songs.length < 10) {
+      try {
+        const dzUrl2 = `https://api.deezer.com/search?q=${encodeURIComponent(artistName)}&limit=80`;
+        const dzRes2 = await fetchWithResilience(dzUrl2, {}, { timeoutMs: 6500, retries: 2 });
+        if (dzRes2.ok) {
+          const dzData2 = await dzRes2.json();
+          for (const item of dzData2.data || []) addSong(item.title_short || item.title, item.artist?.name, item.album?.title, item.preview);
+        }
+      } catch (e) {
+        logEvent('WARNING', 'deezer_search_failed', { artist: artistName, err: e.message });
       }
-    } catch {}
-  }
+    }
 
-  if (songs.length > 0) songCache.set(key, { ts: Date.now(), songs });
-  return songs;
+    if (songs.length < 7) {
+      try {
+        const itUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(artistName)}&entity=song&limit=80&country=${encodeURIComponent(country)}`;
+        const itRes = await fetchWithResilience(itUrl, {}, { timeoutMs: 6500, retries: 2 });
+        if (itRes.ok) {
+          const itData = await itRes.json();
+          for (const item of itData.results || []) addSong(item.trackName, item.artistName, item.collectionName, item.previewUrl);
+        }
+      } catch (e) {
+        logEvent('WARNING', 'itunes_search_failed', { artist: artistName, err: e.message });
+      }
+    }
+
+    if (songs.length > 0) {
+      songCache.set(key, { ts: Date.now(), songs });
+      return songs;
+    }
+    if (cached?.songs?.length) {
+      logEvent('WARNING', 'stale_cache_served', { cache: 'song', key });
+      return cached.songs;
+    }
+    return songs;
+  });
 }
 
 // --- Live Movies: Wikidata SPARQL + wbsearchentities ---
@@ -1108,29 +1274,37 @@ async function resolveQid(name, knownQid = null) {
   const lk = name.toLowerCase().trim();
   if (qidCache.has(lk)) return qidCache.get(lk);
 
-  const searchTerms = [name];
-  if (lk === 'suriya') searchTerms.unshift('Suriya actor');
-  if (lk === 'vikram') searchTerms.unshift('Vikram Tamil actor');
-  if (lk === 'karthi') searchTerms.unshift('Karthi actor');
-  if (lk === 'ntr jr.' || lk === 'jr ntr') searchTerms.unshift('N. T. Rama Rao Jr.');
-  if (lk === 's. shankar') searchTerms.unshift('S. Shankar director');
+  return singleflight(`qid:${lk}`, async () => {
+    if (qidCache.has(lk)) return qidCache.get(lk);
 
-  for (const term of searchTerms) {
-    const url = `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(term)}&language=en&format=json&limit=5`;
-    const res = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(5500) });
-    if (!res.ok) continue;
-    const data = await res.json();
-    const hits = data.search || [];
-    const best =
-      hits.find((h) => /indian|tamil|telugu|malayalam|hindi|bollywood/i.test(h.description || '') && /actor|actress|director|filmmaker/i.test(h.description || '')) ||
-      hits.find((h) => /actor|actress|director|filmmaker/i.test(h.description || '')) ||
-      null;
-    if (best && best.id) {
-      qidCache.set(lk, best.id);
-      return best.id;
+    const searchTerms = [name];
+    if (lk === 'suriya') searchTerms.unshift('Suriya actor');
+    if (lk === 'vikram') searchTerms.unshift('Vikram Tamil actor');
+    if (lk === 'karthi') searchTerms.unshift('Karthi actor');
+    if (lk === 'ntr jr.' || lk === 'jr ntr') searchTerms.unshift('N. T. Rama Rao Jr.');
+    if (lk === 's. shankar') searchTerms.unshift('S. Shankar director');
+
+    for (const term of searchTerms) {
+      const url = `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(term)}&language=en&format=json&limit=5`;
+      try {
+        const res = await fetchWithResilience(url, { headers: { 'User-Agent': UA } }, { timeoutMs: 5500, retries: 2 });
+        if (!res.ok) continue;
+        const data = await res.json();
+        const hits = data.search || [];
+        const best =
+          hits.find((h) => /indian|tamil|telugu|malayalam|hindi|bollywood/i.test(h.description || '') && /actor|actress|director|filmmaker/i.test(h.description || '')) ||
+          hits.find((h) => /actor|actress|director|filmmaker/i.test(h.description || '')) ||
+          null;
+        if (best && best.id) {
+          qidCache.set(lk, best.id);
+          return best.id;
+        }
+      } catch (e) {
+        logEvent('WARNING', 'qid_resolve_failed', { term, err: e.message });
+      }
     }
-  }
-  return null;
+    return null;
+  });
 }
 
 async function fetchPersonMovies(name, knownQid = null, prop = 'P161') {
@@ -1138,35 +1312,51 @@ async function fetchPersonMovies(name, knownQid = null, prop = 'P161') {
   const cached = movieCache.get(cacheKey);
   if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.movies;
 
-  const qid = await resolveQid(name, knownQid);
-  if (!qid) throw new Error(`Could not find "${name}" in the movie database.`);
+  return singleflight(`movies:${cacheKey}`, async () => {
+    const again = movieCache.get(cacheKey);
+    if (again && Date.now() - again.ts < CACHE_TTL_MS) return again.movies;
 
-  const sparql = `SELECT DISTINCT ?film ?filmLabel ?year WHERE {
-    ?film wdt:P31 wd:Q11424; wdt:${prop} wd:${qid}.
-    OPTIONAL { ?film wdt:P577 ?date. BIND(YEAR(?date) AS ?year) }
-    SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
-  } ORDER BY DESC(?year) LIMIT 80`;
+    try {
+      const qid = await resolveQid(name, knownQid);
+      if (!qid) throw new Error(`Could not find "${name}" in the movie database.`);
 
-  const url = `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`;
-  const res = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(8000) });
-  if (!res.ok) throw new Error(`Movie lookup failed (${res.status})`);
-  const data = await res.json();
+      const sparql = `SELECT DISTINCT ?film ?filmLabel ?year WHERE {
+        ?film wdt:P31 wd:Q11424; wdt:${prop} wd:${qid}.
+        OPTIONAL { ?film wdt:P577 ?date. BIND(YEAR(?date) AS ?year) }
+        SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+      } ORDER BY DESC(?year) LIMIT 80`;
 
-  const seen = new Set();
-  const movies = [];
-  for (const b of data.results?.bindings || []) {
-    const title = String(b.filmLabel?.value || '').trim();
-    if (!title || /^Q\d+$/.test(title)) continue;
-    if (title.length < 2 || title.length > 48) continue;
-    if (/^(thalapathy|ak|sk|suriya|dhanush|vijay|ajith|kamal|kh|t|ssmb|ntr|rc|aa)\s*\d+$/i.test(title)) continue;
-    const nk = normalizeKey(title);
-    if (!nk || seen.has(nk)) continue;
-    seen.add(nk);
-    const year = b.year?.value ? String(b.year.value) : '';
-    movies.push({ text: title, note: year ? `${year}` : 'Film', normKey: nk });
-  }
-  movieCache.set(cacheKey, { ts: Date.now(), movies });
-  return movies;
+      const url = `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`;
+      const res = await fetchWithResilience(url, { headers: { 'User-Agent': UA } }, { timeoutMs: 8000, retries: 2 });
+      if (!res.ok) throw new Error(`Movie lookup failed (${res.status})`);
+      const data = await res.json();
+
+      const seen = new Set();
+      const movies = [];
+      for (const b of data.results?.bindings || []) {
+        const title = String(b.filmLabel?.value || '').trim();
+        if (!title || /^Q\d+$/.test(title)) continue;
+        if (title.length < 2 || title.length > 48) continue;
+        if (/^(thalapathy|ak|sk|suriya|dhanush|vijay|ajith|kamal|kh|t|ssmb|ntr|rc|aa)\s*\d+$/i.test(title)) continue;
+        const nk = normalizeKey(title);
+        if (!nk || seen.has(nk)) continue;
+        seen.add(nk);
+        const year = b.year?.value ? String(b.year.value) : '';
+        movies.push({ text: title, note: year ? `${year}` : 'Film', normKey: nk });
+      }
+      if (movies.length > 0) {
+        movieCache.set(cacheKey, { ts: Date.now(), movies });
+        return movies;
+      }
+      return cached?.movies || movies;
+    } catch (e) {
+      if (cached?.movies?.length) {
+        logEvent('WARNING', 'stale_cache_served', { cache: 'movie', key: cacheKey, err: e.message });
+        return cached.movies;
+      }
+      throw e;
+    }
+  });
 }
 
 async function buildLiveMoviePack({ groupKey, personName, usedKeys = new Set(), recentSubjects = [] }) {
@@ -1711,7 +1901,7 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 201, { code, slot: 0, playerToken: token, localMode, vsBot, room: serializeRoom(room) });
   }
 
-  const roomMatch = pathname.match(/^\/api\/rooms\/([A-Z]{4,6})(?:\/(join|add-bot|bot-move|start|pick|rematch|react|leave|events))?$/i);
+  const roomMatch = pathname.match(/^\/api\/rooms\/([A-Z]{4,6})(?:\/(join|add-bot|bot-move|timeout|start|pick|rematch|react|leave|events))?$/i);
   if (roomMatch) {
     const code = roomMatch[1].toUpperCase();
     const action = roomMatch[2] || '';
@@ -1730,6 +1920,28 @@ const server = http.createServer(async (req, res) => {
       }
       performBotMove(room);
       return sendJson(res, 200, { ok: true, room: serializeRoom(room) });
+    }
+
+    if (action === 'timeout' && req.method === 'POST') {
+      let body;
+      try { body = await readJsonBody(req); } catch (e) { return sendJson(res, 400, { error: e.message }); }
+      if (room.status !== 'playing' || !room.turnTimerSeconds || !room.turnDeadline) {
+        return sendJson(res, 200, { ok: true, ignored: true, room: serializeRoom(room) });
+      }
+      if (body.expectedRound !== undefined && Number(body.expectedRound) !== room.round) {
+        return sendJson(res, 200, { ok: true, stale: true, room: serializeRoom(room) });
+      }
+      if (body.expectedTurn !== undefined && Number(body.expectedTurn) !== room.turn) {
+        return sendJson(res, 200, { ok: true, stale: true, room: serializeRoom(room) });
+      }
+      if (Date.now() < room.turnDeadline) {
+        return sendJson(res, 200, { ok: true, early: true, remainingMs: room.turnDeadline - Date.now(), room: serializeRoom(room) });
+      }
+      if (room._turnTimer) { clearTimeout(room._turnTimer); room._turnTimer = null; }
+      handleElimination(room, room.turn, 'ran out of time');
+      broadcast(code);
+      logEvent('INFO', 'turn_timeout_triggered', { code, round: room.round, turn: room.turn });
+      return sendJson(res, 200, { ok: true, timedOut: true, room: serializeRoom(room) });
     }
 
     if (action === '' && req.method === 'GET') {

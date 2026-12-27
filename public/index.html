@@ -1494,30 +1494,85 @@
       renderSubjects();
     });
 
+    let pollBackoffMs = 2000;
+    let lastResyncAt = 0;
+
+    function stopFallbackPoll() {
+      if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+      pollBackoffMs = 2000;
+    }
+
+    function scheduleFallbackPoll(code) {
+      if (pollTimer) return;
+      const jitter = Math.floor(Math.random() * 450);
+      const delay = Math.min(10000, pollBackoffMs) + jitter;
+      pollTimer = setTimeout(async () => {
+        pollTimer = null;
+        if (!session || session.code !== code) return;
+        try {
+          const tokenParam = session?.token ? `?token=${encodeURIComponent(session.token)}` : '';
+          const r = await fetch(`/api/rooms/${code}${tokenParam}`, { signal: AbortSignal.timeout(4000) });
+          if (r.ok) {
+            const d = await r.json();
+            if (d.room) applyRoom(d.room);
+            pollBackoffMs = 2000;
+          } else {
+            pollBackoffMs = Math.min(10000, Math.round(pollBackoffMs * 1.5));
+          }
+        } catch {
+          pollBackoffMs = Math.min(10000, Math.round(pollBackoffMs * 1.5));
+        }
+        if (session && session.code === code && (!eventSource || eventSource.readyState !== EventSource.OPEN)) {
+          scheduleFallbackPoll(code);
+        }
+      }, delay);
+    }
+
     function connectStream(code) {
       if (eventSource) { eventSource.close(); eventSource = null; }
-      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      stopFallbackPoll();
       const tokenParam = session?.token ? `?token=${encodeURIComponent(session.token)}` : '';
       try {
         eventSource = new EventSource(`/api/rooms/${code}/events${tokenParam}`);
         eventSource.onopen = () => {
-          if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+          stopFallbackPoll();
         };
         eventSource.onmessage = (ev) => {
           try { applyRoom(JSON.parse(ev.data)); } catch {}
         };
         eventSource.onerror = () => {
-          if (!pollTimer) {
-            pollTimer = setInterval(async () => {
-              try {
-                const r = await fetch(`/api/rooms/${code}`);
-                if (r.ok) { const d = await r.json(); applyRoom(d.room); }
-              } catch {}
-            }, 2500);
-          }
+          scheduleFallbackPoll(code);
         };
-      } catch {}
+      } catch {
+        scheduleFallbackPoll(code);
+      }
     }
+
+    async function resyncRoom() {
+      if (!session || !session.code) return;
+      const now = Date.now();
+      if (now - lastResyncAt < 600) return;
+      lastResyncAt = now;
+      const code = session.code;
+      try {
+        const tokenParam = session?.token ? `?token=${encodeURIComponent(session.token)}` : '';
+        const r = await fetch(`/api/rooms/${code}${tokenParam}`, { signal: AbortSignal.timeout(4500) });
+        if (r.ok) {
+          const d = await r.json();
+          if (d.room) applyRoom(d.room);
+        }
+      } catch {}
+      if (!eventSource || eventSource.readyState === EventSource.CLOSED) {
+        connectStream(code);
+      }
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') resyncRoom();
+    });
+    window.addEventListener('online', () => {
+      resyncRoom();
+    });
 
     function updateTurnClock(room) {
       if (clockInterval) { clearInterval(clockInterval); clockInterval = null; }
@@ -1525,6 +1580,7 @@
         turnTimerPill.classList.add('hidden');
         clockTrack.classList.add('hidden');
         lastTickSec = -1;
+        window._lastTimeoutKey = '';
         return;
       }
       const totalMs = room.turnTimerSeconds * 1000;
@@ -1542,9 +1598,31 @@
           lastTickSec = left;
           playTone('tick');
         }
-        if (leftMs === 0 && clockInterval) {
-          clearInterval(clockInterval);
-          clockInterval = null;
+        if (leftMs === 0) {
+          if (clockInterval) { clearInterval(clockInterval); clockInterval = null; }
+          const tKey = `${room.code}:${room.round}:${room.turn}:${room.turnDeadline}`;
+          if (session?.code === room.code && window._lastTimeoutKey !== tKey) {
+            window._lastTimeoutKey = tKey;
+            const expectedRound = room.round;
+            const expectedTurn = room.turn;
+            const targetCode = room.code;
+            setTimeout(async () => {
+              if (!currentRoom || currentRoom.code !== targetCode) return;
+              if (currentRoom.status !== 'playing' || currentRoom.round !== expectedRound || currentRoom.turn !== expectedTurn) return;
+              try {
+                const res = await fetch(`/api/rooms/${targetCode}/timeout`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ expectedRound, expectedTurn }),
+                  signal: AbortSignal.timeout(4500),
+                });
+                if (res.ok) {
+                  const d = await res.json();
+                  if (d.room) applyRoom(d.room);
+                }
+              } catch {}
+            }, 350);
+          }
         }
       };
       tick();
