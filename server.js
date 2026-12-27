@@ -437,6 +437,129 @@ async function buildLiveCafePack({ deckKey, usedKeys = new Set() }) {
   };
 }
 
+// --- 100% Live Indian & South Indian Celebrity Relationships (Wikidata SPARQL) ---
+const CELEB_DECKS = [
+  { key: 'south_couples', label: 'South Cinema Couples', prompt: 'Pick the REAL married/former couples (dodge the swapped fakes!)' },
+  { key: 'indian_couples', label: 'Indian Cinema Couples', prompt: 'Pick the REAL Bollywood & Indian cinema couples (dodge the fakes!)' },
+  { key: 'cinema_family', label: 'Parents & Kids in Cinema', prompt: 'Pick the REAL parent & child pairs (dodge the swapped fakes!)' },
+];
+
+const celebCache = new Map();
+
+function shortCelebName(name) {
+  return String(name || '').replace(/\s*\(.*?\)\s*/g, '').trim();
+}
+
+async function fetchWikidataPairs(deckKey) {
+  const cached = celebCache.get(deckKey);
+  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.pairs;
+
+  let sparql;
+  if (deckKey === 'south_couples') {
+    sparql = `SELECT DISTINCT ?aLabel ?bLabel ?end WHERE {
+      ?a wdt:P27 wd:Q668; wdt:P106 wd:Q33999; wdt:P1412 ?lang; p:P26 ?st.
+      VALUES ?lang { wd:Q5885 wd:Q8097 wd:Q36236 wd:Q33673 }
+      ?st ps:P26 ?b.
+      ?b wdt:P106 wd:Q33999.
+      OPTIONAL { ?st pq:P582 ?end. }
+      FILTER(STR(?a) < STR(?b))
+      SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+    } LIMIT 120`;
+  } else if (deckKey === 'indian_couples') {
+    sparql = `SELECT DISTINCT ?aLabel ?bLabel ?end WHERE {
+      ?a wdt:P27 wd:Q668; wdt:P106 wd:Q33999; p:P26 ?st.
+      ?st ps:P26 ?b.
+      ?b wdt:P106 wd:Q33999.
+      OPTIONAL { ?st pq:P582 ?end. }
+      FILTER(STR(?a) < STR(?b))
+      SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+    } LIMIT 160`;
+  } else {
+    sparql = `SELECT DISTINCT ?aLabel ?bLabel WHERE {
+      ?a wdt:P27 wd:Q668; wdt:P106 wd:Q33999.
+      { ?a wdt:P22 ?b. } UNION { ?a wdt:P25 ?b. }
+      ?b wdt:P106 wd:Q33999.
+      SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+    } LIMIT 140`;
+  }
+
+  const url = `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`;
+  const res = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(9000) });
+  if (!res.ok) throw new Error(`Wikidata relationships failed (${res.status})`);
+  const data = await res.json();
+
+  const seen = new Set();
+  const pairs = [];
+  for (const b of data.results?.bindings || []) {
+    const a = shortCelebName(b.aLabel?.value);
+    const c = shortCelebName(b.bLabel?.value);
+    if (!a || !c || /^Q\d+$/.test(a) || /^Q\d+$/.test(c)) continue;
+    if (a.length < 3 || c.length < 3 || a.length > 26 || c.length > 26) continue;
+    if (normalizeKey(a) === normalizeKey(c)) continue;
+    const key = [normalizeKey(a), normalizeKey(c)].sort().join('|');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const ended = Boolean(b.end?.value);
+    const note =
+      deckKey === 'cinema_family'
+        ? `Parent & child`
+        : ended
+        ? `Former / past couple`
+        : `Real couple`;
+    pairs.push({ a, b: c, text: `${a} & ${c}`, note, normKey: key });
+  }
+  if (pairs.length > 0) celebCache.set(deckKey, { ts: Date.now(), pairs });
+  return pairs;
+}
+
+async function buildLiveCelebPack({ deckKey, usedKeys = new Set() }) {
+  const chosen = CELEB_DECKS.find((d) => d.key === deckKey) || CELEB_DECKS[crypto.randomInt(0, CELEB_DECKS.length)];
+  const allPairs = await fetchWikidataPairs(chosen.key);
+  if (allPairs.length < 18) throw new Error('Could not load enough live celebrity pairs right now. Try again!');
+
+  const fresh = allPairs.filter((p) => !usedKeys.has(p.normKey));
+  const pickedRight = shuffle(fresh.length >= 12 ? fresh : allPairs).slice(0, 12);
+
+  // Build 6 hilarious fake swapped pairs (ensuring none match ANY real pair in allPairs!)
+  const realKeySet = new Set(allPairs.map((p) => p.normKey));
+  const decoyPool = shuffle(allPairs.filter((p) => !pickedRight.some((r) => r.normKey === p.normKey)));
+  const sources = decoyPool.length >= 12 ? decoyPool : shuffle(allPairs);
+  const wrongPairs = [];
+  const usedWrongKeys = new Set();
+
+  for (let i = 0; i + 1 < sources.length && wrongPairs.length < 6; i += 2) {
+    const p1 = sources[i];
+    const p2 = sources[i + 1];
+    const fakeKey = [normalizeKey(p1.a), normalizeKey(p2.b)].sort().join('|');
+    if (normalizeKey(p1.a) === normalizeKey(p2.b) || realKeySet.has(fakeKey) || usedWrongKeys.has(fakeKey)) continue;
+    // Also skip if text would be overly long for a tile
+    const fakeText = `${p1.a} & ${p2.b}`;
+    if (fakeText.length > 48) continue;
+    usedWrongKeys.add(fakeKey);
+    wrongPairs.push({
+      text: fakeText,
+      note: `Fake! (${p1.a} ↔ ${p1.b})`,
+      normKey: fakeKey,
+    });
+  }
+
+  if (pickedRight.length < 12 || wrongPairs.length < 6) {
+    throw new Error('Could not build enough celebrity trap pairs right now. Try again!');
+  }
+
+  return {
+    id: `celebs:${chosen.key}`,
+    category: 'celebs',
+    groupKey: 'celebs',
+    subjectName: chosen.key,
+    emoji: '💫',
+    title: chosen.label,
+    prompt: chosen.prompt,
+    correct: pickedRight.map((p) => ({ text: p.text, note: p.note, normKey: p.normKey })),
+    wrong: wrongPairs,
+  };
+}
+
 const songCache = new Map();
 const movieCache = new Map();
 const qidCache = new Map();
@@ -996,6 +1119,7 @@ const server = http.createServer(async (req, res) => {
       })),
       science: SCIENCE_DECKS.map((d) => ({ key: d.key, label: d.label, prompt: d.prompt })),
       cafes: CAFE_DECKS.map((d) => ({ key: d.key, label: d.label, prompt: d.prompt })),
+      celebs: CELEB_DECKS.map((d) => ({ key: d.key, label: d.label, prompt: d.prompt })),
     });
   }
 
@@ -1011,6 +1135,10 @@ const server = http.createServer(async (req, res) => {
     try {
       if (body.category === 'custom') {
         pack = buildCustomPack(body.custom || {});
+      } else if (body.category === 'celebs') {
+        pack = await buildLiveCelebPack({
+          deckKey: body.subject === '__random__' ? null : body.subject,
+        });
       } else if (body.category === 'cafes') {
         pack = await buildLiveCafePack({
           deckKey: body.subject === '__random__' ? null : body.subject,
@@ -1300,7 +1428,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       const mode = body.mode || 'next';
-      const targetCat = body.category && ['movie', 'song', 'science', 'cafes'].includes(body.category) ? body.category : room.pack.category;
+      const targetCat = body.category && ['movie', 'song', 'science', 'cafes', 'celebs'].includes(body.category) ? body.category : room.pack.category;
       const targetGroup = body.groupKey || (targetCat === room.pack.category ? room.pack.groupKey : null);
       const caller = room.players[slot];
 
@@ -1311,7 +1439,10 @@ const server = http.createServer(async (req, res) => {
 
       let nextPack;
       try {
-        if (targetCat === 'cafes') {
+        if (targetCat === 'celebs') {
+          const nextDeck = mode === 'same' && room.pack.category === 'celebs' ? room.pack.subjectName : null;
+          nextPack = await buildLiveCelebPack({ deckKey: nextDeck, usedKeys: room.usedKeys });
+        } else if (targetCat === 'cafes') {
           const nextDeck = mode === 'same' && room.pack.category === 'cafes' ? room.pack.subjectName : null;
           nextPack = await buildLiveCafePack({ deckKey: nextDeck, usedKeys: room.usedKeys });
         } else if (targetCat === 'science') {
