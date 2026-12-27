@@ -1435,6 +1435,7 @@
     };
 
     function avatarUrl(av) {
+      if (av === '🐘') return '/avatars/elephant.jpg';
       const m = AVATAR_SEED_MAP[av] || { style: 'adventurer', seed: encodeURIComponent(String(av || 'P')) };
       return `https://api.dicebear.com/9.x/${m.style}/svg?seed=${encodeURIComponent(m.seed)}&backgroundColor=transparent&radius=12`;
     }

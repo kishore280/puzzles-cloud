@@ -2488,6 +2488,23 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 405, { error: 'Method not allowed.' });
   }
 
+  if (pathname.startsWith('/avatars/') && req.method === 'GET') {
+    const file = path.basename(pathname);
+    if (/^[a-z0-9_-]+\.(jpg|jpeg|png|webp)$/i.test(file)) {
+      const fullPath = path.join(__dirname, 'public', 'avatars', file);
+      if (fs.existsSync(fullPath)) {
+        const ext = path.extname(file).toLowerCase();
+        const mime = ext === '.png' ? 'image/png' : (ext === '.webp' ? 'image/webp' : 'image/jpeg');
+        res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'public, max-age=604800' });
+        fs.createReadStream(fullPath).pipe(res);
+        return;
+      }
+    }
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Avatar not found.');
+    return;
+  }
+
   if (pathname === '/' || pathname === '/index.html') {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
     res.end(indexHtml);
