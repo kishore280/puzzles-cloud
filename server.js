@@ -153,53 +153,103 @@ const SCIENCE_DECKS = [
 ];
 
 const scienceCache = new Map(); // key -> { ts, items: [{ text, note, normKey }] }
+const inFlight = new Map(); // singleflight: key -> Promise
+
+async function fetchWithResilience(url, options = {}, { timeoutMs = 8500, retries = 2, baseDelayMs = 240 } = {}) {
+  let lastErr;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs) });
+      if (res.ok) return res;
+      const retryable = res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504;
+      if (!retryable || attempt === retries) return res;
+      lastErr = new Error(`Upstream HTTP ${res.status}`);
+    } catch (e) {
+      lastErr = e;
+      if (attempt === retries) throw lastErr;
+    }
+    // Exponential backoff with full jitter (Google SRE Book)
+    const delay = Math.round(Math.random() * baseDelayMs * (2 ** attempt));
+    await new Promise((r) => setTimeout(r, delay));
+  }
+  throw lastErr;
+}
+
+function singleflight(key, fn) {
+  const existing = inFlight.get(key);
+  if (existing) return existing;
+  const p = Promise.resolve()
+    .then(fn)
+    .finally(() => inFlight.delete(key));
+  inFlight.set(key, p);
+  return p;
+}
 
 async function fetchWikidataTerms(cacheKey, sparql, cleaner) {
   const cached = scienceCache.get(cacheKey);
   if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.items;
 
-  const url = `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`;
-  const res = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(8000) });
-  if (!res.ok) throw new Error(`Science dataset failed (${res.status})`);
-  const data = await res.json();
+  return singleflight(`wd:${cacheKey}`, async () => {
+    const again = scienceCache.get(cacheKey);
+    if (again && Date.now() - again.ts < CACHE_TTL_MS) return again.items;
 
-  const seen = new Set();
-  const items = [];
-  for (const b of data.results?.bindings || []) {
-    const raw = String(b.l?.value || '').trim();
-    if (!raw || /^Q\d+$/.test(raw)) continue;
-    const desc = String(b.d?.value || '').trim().slice(0, 56);
-    const cleaned = cleaner(raw);
-    if (!cleaned || cleaned.length < 3 || cleaned.length > 34) continue;
-    const nk = normalizeKey(cleaned);
-    if (!nk || seen.has(nk)) continue;
-    seen.add(nk);
-    items.push({ text: cleaned, note: desc, normKey: nk });
-  }
-  if (items.length > 0) scienceCache.set(cacheKey, { ts: Date.now(), items });
-  return items;
+    const url = `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`;
+    try {
+      const res = await fetchWithResilience(url, { headers: { 'User-Agent': UA } }, { timeoutMs: 8500, retries: 2 });
+      if (!res.ok) throw new Error(`Science dataset failed (${res.status})`);
+      const data = await res.json();
+
+      const seen = new Set();
+      const items = [];
+      for (const b of data.results?.bindings || []) {
+        const raw = String(b.l?.value || '').trim();
+        if (!raw || /^Q\d+$/.test(raw)) continue;
+        const desc = String(b.d?.value || '').trim().slice(0, 56);
+        const cleaned = cleaner(raw);
+        if (!cleaned || cleaned.length < 3 || cleaned.length > 34) continue;
+        const nk = normalizeKey(cleaned);
+        if (!nk || seen.has(nk)) continue;
+        seen.add(nk);
+        items.push({ text: cleaned, note: desc, normKey: nk });
+      }
+      if (items.length > 0) {
+        scienceCache.set(cacheKey, { ts: Date.now(), items });
+        return items;
+      }
+      if (cached) return cached.items; // stale-if-error
+      return items;
+    } catch (e) {
+      if (cached && cached.items?.length) return cached.items; // graceful degradation
+      throw e;
+    }
+  });
 }
 
 async function fetchLivePokemon() {
   const cached = scienceCache.get('pokemon');
   if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.items;
 
-  const offset = crypto.randomInt(0, 700);
-  const res = await fetch(`https://pokeapi.co/api/v2/pokemon?limit=120&offset=${offset}`, {
-    signal: AbortSignal.timeout(6500),
+  return singleflight('pokeapi:pokemon', async () => {
+    try {
+      const offset = crypto.randomInt(0, 700);
+      const res = await fetchWithResilience(`https://pokeapi.co/api/v2/pokemon?limit=120&offset=${offset}`, {}, { timeoutMs: 6500, retries: 2 });
+      if (!res.ok) throw new Error(`Pokémon lookup failed (${res.status})`);
+      const data = await res.json();
+      const items = (data.results || [])
+        .map((p) => {
+          const name = String(p.name || '').split('-')[0];
+          if (!name || name.length < 3) return null;
+          const pretty = name.charAt(0).toUpperCase() + name.slice(1);
+          return { text: pretty, note: 'Pokémon (via PokéAPI)', normKey: normalizeKey(pretty) };
+        })
+        .filter(Boolean);
+      if (items.length > 0) scienceCache.set('pokemon', { ts: Date.now(), items });
+      return items.length > 0 ? items : (cached?.items || []);
+    } catch (e) {
+      if (cached && cached.items?.length) return cached.items;
+      throw e;
+    }
   });
-  if (!res.ok) throw new Error(`Pokémon lookup failed (${res.status})`);
-  const data = await res.json();
-  const items = (data.results || [])
-    .map((p) => {
-      const name = String(p.name || '').split('-')[0];
-      if (!name || name.length < 3) return null;
-      const pretty = name.charAt(0).toUpperCase() + name.slice(1);
-      return { text: pretty, note: 'Pokémon (via PokéAPI)', normKey: normalizeKey(pretty) };
-    })
-    .filter(Boolean);
-  if (items.length > 0) scienceCache.set('pokemon', { ts: Date.now(), items });
-  return items;
 }
 
 function titleCase(s) {
