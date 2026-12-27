@@ -1115,6 +1115,118 @@ async function getRoomAsync(code) {
   }
 }
 
+const imageCache = new Map(); // key -> { ts, urls }
+const IMAGE_TTL_MS = 24 * 60 * 60 * 1000;
+
+function isGoodThumb(url) {
+  if (!url || typeof url !== 'string' || !/^https:\/\//i.test(url)) return false;
+  if (/\.svg(\?|$)|logo|flag_of|map_of|blank|disambig|question_mark|no_image|placeholder|commons-logo|wiki\.png|red_pencil/i.test(url)) return false;
+  return true;
+}
+
+async function fetchPokemonArt(name) {
+  const slug = String(name || '').toLowerCase().trim().replace(/[^a-z0-9-]/g, '');
+  if (!slug) return null;
+  try {
+    const res = await fetchWithResilience(`https://pokeapi.co/api/v2/pokemon/${encodeURIComponent(slug)}`, {}, { timeoutMs: 4000, retries: 1 });
+    if (!res.ok) return null;
+    const d = await res.json();
+    const art = d?.sprites?.other?.['official-artwork']?.front_default || d?.sprites?.front_default || null;
+    return isGoodThumb(art) ? art : null;
+  } catch (e) {
+    logEvent('WARNING', 'pokemon_art_failed', { name: slug, err: e.message });
+    return null;
+  }
+}
+
+async function fetchWikiSummaryThumb(title) {
+  if (!title) return null;
+  const slug = encodeURIComponent(title.trim().replace(/\s+/g, '_'));
+  try {
+    const res = await fetchWithResilience(
+      `https://en.wikipedia.org/api/rest_v1/page/summary/${slug}`,
+      { headers: { 'User-Agent': UA } },
+      { timeoutMs: 3800, retries: 0 }
+    );
+    if (!res.ok) return null;
+    const d = await res.json();
+    if (d.type === 'disambiguation') return null;
+    const src = d?.thumbnail?.source || d?.originalimage?.source || null;
+    return isGoodThumb(src) ? src : null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchWikiSearchThumb(query) {
+  if (!query) return null;
+  const url = `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(query)}&gsrlimit=3&prop=pageimages&piprop=thumbnail&pithumbsize=320&format=json`;
+  try {
+    const res = await fetchWithResilience(url, { headers: { 'User-Agent': UA } }, { timeoutMs: 4200, retries: 1 });
+    if (!res.ok) return null;
+    const d = await res.json();
+    const pages = Object.values(d?.query?.pages || {}).sort((a, b) => (a.index || 99) - (b.index || 99));
+    for (const p of pages) {
+      const src = p?.thumbnail?.source;
+      if (isGoodThumb(src)) return src;
+    }
+    return null;
+  } catch (e) {
+    logEvent('WARNING', 'wiki_thumb_search_failed', { query, err: e.message });
+    return null;
+  }
+}
+
+async function fetchSingleWikiThumb(rawQuery, cat, hint) {
+  const q = String(rawQuery || '').trim();
+  if (!q) return null;
+  if (cat === 'science' && /pok[eé]mon/i.test(hint || '')) {
+    const poke = await fetchPokemonArt(q);
+    if (poke) return poke;
+  }
+  if (cat === 'movies') {
+    const yearMatch = String(hint || '').match(/\b(19|20)\d{2}\b/);
+    const searchQ = yearMatch ? `${q} ${yearMatch[0]} film` : `${q} film`;
+    return (await fetchWikiSearchThumb(searchQ)) || (await fetchWikiSummaryThumb(q));
+  }
+  if (cat === 'metro') {
+    return (await fetchWikiSearchThumb(`${q} metro station Chennai`)) || (await fetchWikiSummaryThumb(q));
+  }
+  if (cat === 'ipl') {
+    return (await fetchWikiSearchThumb(`${q} cricketer`)) || (await fetchWikiSummaryThumb(q));
+  }
+  if (cat === 'celebs') {
+    return (await fetchWikiSearchThumb(`${q} actor`)) || (await fetchWikiSummaryThumb(q));
+  }
+  return (await fetchWikiSummaryThumb(q)) || (await fetchWikiSearchThumb(q));
+}
+
+async function resolveTileImages(q, cat = '', hint = '') {
+  const norm = `${cat}|${hint.slice(0, 24).toLowerCase()}|${q.toLowerCase().trim()}`;
+  const cached = imageCache.get(norm);
+  if (cached && Date.now() - cached.ts < IMAGE_TTL_MS) return cached.urls;
+
+  return singleflight(`img:${norm}`, async () => {
+    const again = imageCache.get(norm);
+    if (again && Date.now() - again.ts < IMAGE_TTL_MS) return again.urls;
+
+    let urls = [];
+    if (cat === 'celebs' && q.includes(' & ')) {
+      const [a, b] = q.split(' & ').map((s) => s.trim());
+      const [ia, ib] = await Promise.all([
+        fetchSingleWikiThumb(a, 'celebs', ''),
+        fetchSingleWikiThumb(b, 'celebs', ''),
+      ]);
+      urls = [ia, ib].filter(Boolean);
+    } else {
+      const one = await fetchSingleWikiThumb(q, cat, hint);
+      if (one) urls = [one];
+    }
+    imageCache.set(norm, { ts: Date.now(), urls });
+    return urls;
+  });
+}
+
 function pruneMemory() {
   const now = Date.now();
   for (const [code, room] of rooms.entries()) {
@@ -1135,6 +1247,13 @@ function pruneMemory() {
     for (const [k, v] of c.entries()) {
       if (now - v.ts > CACHE_TTL_MS * 4) c.delete(k); // keep stale entries up to 24h for stale-if-error
     }
+  }
+  for (const [k, v] of imageCache.entries()) {
+    if (now - v.ts > IMAGE_TTL_MS) imageCache.delete(k);
+  }
+  if (imageCache.size > 1200) {
+    const keys = Array.from(imageCache.keys()).slice(0, 300);
+    for (const k of keys) imageCache.delete(k);
   }
   if (qidCache.size > 500) qidCache.clear();
 }
@@ -1555,9 +1674,9 @@ function performBotMove(room) {
   if (!unpicked.length) return { ok: true, skipped: true };
   const safePool = unpicked.filter((o) => o.correct);
   const bombPool = unpicked.filter((o) => !o.correct);
-  // Human-like odds: ~74% pick safe when available, ~26% fall for a bomb
+  // Bot always plays safe when a safe card exists so the human has to outlast it (no random bot self-KO)
   let pickOpt;
-  if (safePool.length > 0 && (bombPool.length === 0 || crypto.randomInt(0, 100) < 74)) {
+  if (safePool.length > 0) {
     pickOpt = safePool[crypto.randomInt(0, safePool.length)];
   } else if (bombPool.length > 0) {
     pickOpt = bombPool[crypto.randomInt(0, bombPool.length)];
@@ -1575,7 +1694,7 @@ function scheduleBotMove(room) {
 
   const scheduledRound = room.round;
   const scheduledTurn = room.turn;
-  const delayMs = 1200 + crypto.randomInt(0, 900);
+  const delayMs = 3000 + crypto.randomInt(0, 400);
   room.botHandle = setTimeout(() => {
     room.botHandle = null;
     if (room.status !== 'playing' || room.round !== scheduledRound || room.turn !== scheduledTurn) return;
@@ -1782,6 +1901,23 @@ const server = http.createServer(async (req, res) => {
 
   if (pathname === '/healthz') return sendJson(res, 200, { status: 'ok', app: 'puzzles' });
 
+  if (pathname === '/api/image' && req.method === 'GET') {
+    const q = cleanText(url.searchParams.get('q') || '', 80);
+    const cat = cleanText(url.searchParams.get('cat') || '', 24).toLowerCase();
+    const hint = cleanText(url.searchParams.get('hint') || '', 60);
+    if (!q || q.length < 2) return sendJson(res, 200, { urls: [] });
+    try {
+      const urls = await resolveTileImages(q, cat, hint);
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'public, max-age=86400',
+      });
+      return res.end(JSON.stringify({ urls }));
+    } catch {
+      return sendJson(res, 200, { urls: [] });
+    }
+  }
+
   if (pathname === '/api/catalog' && req.method === 'GET') {
     return sendJson(res, 200, {
       avatars: AVATARS,
@@ -1937,7 +2073,7 @@ const server = http.createServer(async (req, res) => {
       if (Date.now() < room.turnDeadline) {
         return sendJson(res, 200, { ok: true, early: true, remainingMs: room.turnDeadline - Date.now(), room: serializeRoom(room) });
       }
-      if (room._turnTimer) { clearTimeout(room._turnTimer); room._turnTimer = null; }
+      if (room.timeoutHandle) { clearTimeout(room.timeoutHandle); room.timeoutHandle = null; }
       handleElimination(room, room.turn, 'ran out of time');
       broadcast(code);
       logEvent('INFO', 'turn_timeout_triggered', { code, round: room.round, turn: room.turn });

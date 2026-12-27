@@ -649,6 +649,8 @@
     }
 
     .tile {
+      position: relative;
+      overflow: hidden;
       font: inherit;
       font-size: 0.78rem;
       font-weight: 700;
@@ -669,6 +671,62 @@
       gap: 0.25rem;
       box-shadow: 0 2px 0 rgba(28, 25, 23, 0.08);
       transition: transform 100ms ease, background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+    }
+    .tile-content {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 0.22rem;
+      width: 100%;
+    }
+    .tile-bg {
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      opacity: 0;
+      transform: scale(1.08);
+      transition: opacity 320ms ease, transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
+      display: flex;
+    }
+    .tile-bg.loaded {
+      opacity: 1;
+      transform: scale(1);
+    }
+    .tile-bg img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: center 22%;
+      display: block;
+    }
+    .tile-bg.split img {
+      width: 50%;
+    }
+    .tile-bg::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(180deg, rgba(16, 15, 14, 0.34) 0%, rgba(16, 15, 14, 0.72) 100%);
+    }
+    .tile.has-photo {
+      color: #fff !important;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85), 0 0 8px rgba(0, 0, 0, 0.45);
+    }
+    .tile.has-photo small {
+      color: rgba(255, 255, 255, 0.92) !important;
+    }
+    .tile.has-photo.fatal .tile-bg::after {
+      background: linear-gradient(180deg, rgba(125, 17, 38, 0.45) 0%, rgba(125, 17, 38, 0.82) 100%);
+    }
+    .tile.has-photo.right .tile-bg::after {
+      background: linear-gradient(180deg, rgba(14, 48, 30, 0.30) 0%, rgba(14, 48, 30, 0.76) 100%);
+    }
+    .tile.has-photo.unpicked-bomb .tile-bg::after {
+      background: linear-gradient(180deg, rgba(96, 18, 34, 0.38) 0%, rgba(96, 18, 34, 0.78) 100%);
     }
     @media (min-width: 600px) {
       .tile {
@@ -813,18 +871,59 @@
 
     .float-react {
       position: fixed;
-      bottom: 24px;
       left: 50%;
+      bottom: 22%;
       transform: translateX(-50%);
-      background: var(--ink);
-      color: var(--surface);
-      border-radius: 999px;
-      padding: 0.45rem 1rem;
-      font-weight: 600;
-      font-size: 0.92rem;
-      z-index: 95;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 0.28rem;
+      z-index: 120;
       pointer-events: none;
+      animation: reactBurst 1.65s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+    .float-react-emoji {
+      font-size: clamp(4.8rem, 19vw, 7rem);
+      line-height: 1;
+      filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.28));
+      animation: reactWiggle 0.48s ease-in-out 2;
+    }
+    .float-react-label {
+      background: rgba(28, 25, 23, 0.88);
+      color: #fff;
+      padding: 0.28rem 0.72rem;
+      border-radius: 999px;
+      font-weight: 700;
+      font-size: 0.82rem;
       box-shadow: var(--elev-md);
+      backdrop-filter: blur(6px);
+    }
+    .float-react-echo {
+      position: fixed;
+      bottom: 18%;
+      font-size: clamp(2.1rem, 8vw, 3.1rem);
+      line-height: 1;
+      pointer-events: none;
+      z-index: 118;
+      filter: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.2));
+      animation: reactEcho 1.45s cubic-bezier(0.18, 0.9, 0.28, 1) forwards;
+    }
+    @keyframes reactBurst {
+      0% { opacity: 0; transform: translate(-50%, 40px) scale(0.3); }
+      14% { opacity: 1; transform: translate(-50%, -18px) scale(1.22); }
+      28% { opacity: 1; transform: translate(-50%, -28px) scale(1); }
+      78% { opacity: 1; transform: translate(-50%, -95px) scale(1.04); }
+      100% { opacity: 0; transform: translate(-50%, -155px) scale(0.9); }
+    }
+    @keyframes reactWiggle {
+      0%, 100% { transform: rotate(0deg); }
+      25% { transform: rotate(-10deg); }
+      75% { transform: rotate(10deg); }
+    }
+    @keyframes reactEcho {
+      0% { opacity: 0; transform: translate(0, 20px) scale(0.4); }
+      18% { opacity: 0.95; transform: translate(var(--dx, 0px), -40px) scale(1); }
+      100% { opacity: 0; transform: translate(calc(var(--dx, 0px) * 1.45), -195px) scale(0.7) rotate(var(--rot, 12deg)); }
     }
 
     /* Tactile feel everywhere: remove mobile tap delay & highlight */
@@ -1346,9 +1445,90 @@
       lastReactionId = r.id;
       const el = document.createElement('div');
       el.className = 'float-react';
-      el.textContent = `${r.avatar} ${r.from} ${r.emoji}`;
+      const emo = document.createElement('div');
+      emo.className = 'float-react-emoji';
+      emo.textContent = r.emoji || '🔥';
+      const lbl = document.createElement('div');
+      lbl.className = 'float-react-label';
+      lbl.textContent = `${r.avatar || ''} ${r.from || ''}`.trim();
+      el.appendChild(emo);
+      if (lbl.textContent) el.appendChild(lbl);
       document.body.appendChild(el);
-      setTimeout(() => el.remove(), 1900);
+      setTimeout(() => el.remove(), 1750);
+
+      // 4 smaller trailing echo emojis bursting around the hero emoji
+      const spreads = [-115, -48, 52, 118];
+      spreads.forEach((dx, i) => {
+        const echo = document.createElement('div');
+        echo.className = 'float-react-echo';
+        echo.textContent = r.emoji || '🔥';
+        echo.style.left = `calc(50% + ${dx * 0.45}px)`;
+        echo.style.setProperty('--dx', `${dx}px`);
+        echo.style.setProperty('--rot', `${(i % 2 === 0 ? -1 : 1) * (10 + i * 5)}deg`);
+        echo.style.animationDelay = `${(i * 65)}ms`;
+        document.body.appendChild(echo);
+        setTimeout(() => echo.remove(), 1650 + i * 65);
+      });
+      if (soundOn) playTone('join');
+      haptic(18);
+    }
+
+    // --- Live Wikipedia / PokéAPI tile photo flash ---
+    const tileImgCache = new Map(); // key -> Promise<string[]>
+
+    function fetchTileImages(text, cat, hint) {
+      const key = `${cat}|${(hint || '').slice(0, 24).toLowerCase()}|${text.toLowerCase().trim()}`;
+      if (tileImgCache.has(key)) return tileImgCache.get(key);
+      const p = fetch(`/api/image?q=${encodeURIComponent(text)}&cat=${encodeURIComponent(cat || '')}&hint=${encodeURIComponent(hint || '')}`, {
+        signal: AbortSignal.timeout(6000),
+      })
+        .then((r) => (r.ok ? r.json() : { urls: [] }))
+        .then((d) => (Array.isArray(d.urls) ? d.urls.filter(Boolean).slice(0, 2) : []))
+        .catch(() => []);
+      tileImgCache.set(key, p);
+      return p;
+    }
+
+    function applyTilePhoto(btn, opt, cat) {
+      if (!btn || !opt || cat === 'songs') return;
+      const reqKey = `${cat}|${opt.text}|${opt.note || ''}`;
+      if (btn.dataset.photoKey === reqKey) return;
+      btn.dataset.photoKey = reqKey;
+
+      fetchTileImages(opt.text, cat, opt.note || '').then((urls) => {
+        if (!urls.length) return;
+        if (btn.dataset.photoKey !== reqKey) return;
+        if (!document.body.contains(btn)) return;
+
+        let bg = btn.querySelector('.tile-bg');
+        if (!bg) {
+          bg = document.createElement('div');
+          bg.className = 'tile-bg' + (urls.length >= 2 ? ' split' : '');
+          btn.insertBefore(bg, btn.firstChild);
+        } else {
+          bg.className = 'tile-bg' + (urls.length >= 2 ? ' split' : '');
+          bg.innerHTML = '';
+        }
+
+        let loaded = 0;
+        urls.forEach((src) => {
+          const img = document.createElement('img');
+          img.alt = '';
+          img.loading = 'eager';
+          img.decoding = 'async';
+          img.referrerPolicy = 'no-referrer';
+          img.onload = () => {
+            loaded += 1;
+            if (loaded >= 1 && btn.dataset.photoKey === reqKey) {
+              bg.classList.add('loaded');
+              btn.classList.add('has-photo');
+            }
+          };
+          img.onerror = () => img.remove();
+          img.src = src;
+          bg.appendChild(img);
+        });
+      });
     }
 
     function applyRoom(nextRoom) {
@@ -1761,7 +1941,7 @@
                 });
                 if (res.ok) { const d = await res.json(); if (d.room) applyRoom(d.room); }
               } catch {}
-            }, 1300);
+            }, 3000);
           }
         } else {
           window._lastBotKey = '';
@@ -1813,6 +1993,7 @@
         haptic([40, 30, 60]);
       }
 
+      let revealIdx = 0;
       r.options.forEach((opt) => {
         const btn = tiles.querySelector(`button[data-opt-id="${opt.id}"]`);
         if (!btn) return;
@@ -1832,6 +2013,22 @@
           playSongFade(opt.preview);
         }
 
+        // Flash live Wikipedia / PokéAPI photo when a card is picked or revealed!
+        if (r.category !== 'songs') {
+          if (picked || isFatal) {
+            applyTilePhoto(btn, opt, r.category);
+          } else if (isFinished && !btn.dataset.photoKey) {
+            const delay = Math.min(900, revealIdx * 55);
+            revealIdx += 1;
+            const roundSnapshot = renderedRoundKey;
+            setTimeout(() => {
+              if (renderedRoundKey === roundSnapshot && currentRoom?.status === 'finished') {
+                applyTilePhoto(btn, opt, r.category);
+              }
+            }, delay);
+          }
+        }
+
         // Reset dynamic inline styles cleanly without destroying the DOM node
         btn.style.background = '';
         btn.style.borderColor = '';
@@ -1841,6 +2038,7 @@
         const classes = ['tile'];
         if (isNewRound) classes.push('deal-in');
         if (isPending) classes.push('pending');
+        if (btn.querySelector('.tile-bg.loaded')) classes.push('has-photo');
 
         if (opt.result === 'right' && picked && picker) {
           classes.push('right');
@@ -1890,7 +2088,13 @@
           sub = 'Checking...';
         }
         const newHtml = `${tagHtml}<span>${escapeHtml(opt.text)}</span>${sub ? `<small>${sub}</small>` : ''}`;
-        if (btn.innerHTML !== newHtml) btn.innerHTML = newHtml;
+        let contentEl = btn.querySelector('.tile-content');
+        if (!contentEl) {
+          contentEl = document.createElement('div');
+          contentEl.className = 'tile-content';
+          btn.appendChild(contentEl);
+        }
+        if (contentEl.innerHTML !== newHtml) contentEl.innerHTML = newHtml;
       });
 
       document.getElementById('reactBar').classList.toggle('hidden', mySlot === -1 || isLocal);
