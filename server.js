@@ -219,18 +219,23 @@ async function buildLiveSciencePack({ deckKey, usedKeys = new Set() }) {
   let wrongRaw = [];
 
   if (chosen.key === 'muscle_or_dino') {
+    // Use Terminologia Anatomica (P1323) A04.* IDs so ONLY real named human skeletal muscles appear
     const muscleQuery = `SELECT DISTINCT ?l ?d WHERE {
-      { ?item wdt:P279 wd:Q7365. } UNION { ?item wdt:P31 wd:Q7365. }
-      ?item rdfs:label ?l.
-      FILTER(LANG(?l)="en" && STRLEN(?l)<28 && !CONTAINS(LCASE(?l),"muscle of ") && !CONTAINS(LCASE(?l),"agonist") && !CONTAINS(LCASE(?l),"synergist"))
+      ?item wdt:P1323 ?ta; rdfs:label ?l.
+      FILTER(STRSTARTS(?ta, "A04.") && LANG(?l)="en" && CONTAINS(LCASE(?l), "muscle"))
+      FILTER(!CONTAINS(LCASE(?l), " of ") && !CONTAINS(LCASE(?l), "anatomical") && !CONTAINS(LCASE(?l), "tissue") && !CONTAINS(LCASE(?l), "group") && !CONTAINS(LCASE(?l), "layer") && !CONTAINS(LCASE(?l), "part") && !CONTAINS(LCASE(?l), "compartment") && !CONTAINS(LCASE(?l), "septum") && !CONTAINS(LCASE(?l), "fascia") && !CONTAINS(LCASE(?l), "dilator"))
       OPTIONAL { ?item schema:description ?d. FILTER(LANG(?d)="en") }
     } LIMIT 120`;
-    const cleanMuscle = (s) => titleCase(s.replace(/\b(muscles?|musculus)\b/gi, '').replace(/\s+/g, ' ').trim());
+    const cleanMuscle = (s) => {
+      const c = titleCase(s.replace(/\b(muscles?|musculus)\b/gi, '').replace(/\s+/g, ' ').trim());
+      if (c.length < 5 || c.split(' ').length > 2) return '';
+      return c;
+    };
     [rightRaw, wrongRaw] = await Promise.all([
-      fetchWikidataTerms('muscles', muscleQuery, cleanMuscle),
+      fetchWikidataTerms('muscles_ta98', muscleQuery, cleanMuscle),
       fetchWikidataTerms('dinos', dinoQuery, cleanDino),
     ]);
-    rightRaw = rightRaw.map((x) => ({ ...x, note: x.note ? `Muscle · ${x.note}` : 'Real muscle' }));
+    rightRaw = rightRaw.map((x) => ({ ...x, note: x.note ? `Muscle · ${x.note}` : 'Real human muscle' }));
     wrongRaw = wrongRaw.map((x) => ({ ...x, note: x.note ? `Dinosaur · ${x.note}` : 'Real dinosaur' }));
   } else if (chosen.key === 'drug_or_pokemon') {
     const drugQuery = `SELECT DISTINCT ?l ?d WHERE {
@@ -245,18 +250,24 @@ async function buildLiveSciencePack({ deckKey, usedKeys = new Set() }) {
     ]);
     rightRaw = rightRaw.map((x) => ({ ...x, note: x.note ? `Medicine · ${x.note}` : 'Real medicine' }));
   } else {
+    // Use Terminologia Anatomica (P1323) A02.* IDs for real human bones
     const boneQuery = `SELECT DISTINCT ?l ?d WHERE {
-      { ?item wdt:P279 wd:Q265868. } UNION { ?item wdt:P31 wd:Q265868. }
-      ?item rdfs:label ?l.
-      FILTER(LANG(?l)="en" && STRLEN(?l)<24 && !CONTAINS(LCASE(?l),"as food") && LCASE(?l)!="bone")
+      ?item wdt:P1323 ?ta; rdfs:label ?l.
+      FILTER(STRSTARTS(?ta, "A02.") && LANG(?l)="en")
+      FILTER(CONTAINS(LCASE(?l), "bone") || !CONTAINS(LCASE(?l), " "))
+      FILTER(!CONTAINS(LCASE(?l), " of ") && !CONTAINS(LCASE(?l), "anatomical") && !CONTAINS(LCASE(?l), "tissue") && !CONTAINS(LCASE(?l), "skeleton") && !CONTAINS(LCASE(?l), "system") && !CONTAINS(LCASE(?l), "joint") && !CONTAINS(LCASE(?l), "ligament") && !CONTAINS(LCASE(?l), "cartilage") && !CONTAINS(LCASE(?l), "canal") && !CONTAINS(LCASE(?l), "groove") && !CONTAINS(LCASE(?l), "foramen") && !CONTAINS(LCASE(?l), "fossa") && !CONTAINS(LCASE(?l), "process") && !CONTAINS(LCASE(?l), "line") && !CONTAINS(LCASE(?l), "surface") && !CONTAINS(LCASE(?l), "border") && !CONTAINS(LCASE(?l), "angle") && !CONTAINS(LCASE(?l), "arch") && !CONTAINS(LCASE(?l), "crest") && !CONTAINS(LCASE(?l), "notch") && !CONTAINS(LCASE(?l), "sinus") && !CONTAINS(LCASE(?l), "body"))
       OPTIONAL { ?item schema:description ?d. FILTER(LANG(?d)="en") }
     } LIMIT 140`;
-    const cleanBone = (s) => titleCase(s.replace(/\bbones?\b/gi, '').replace(/\s+/g, ' ').trim());
+    const cleanBone = (s) => {
+      const c = titleCase(s.replace(/\bbones?\b/gi, '').replace(/\s+/g, ' ').trim());
+      if (c.length < 4 || c.split(' ').length > 2) return '';
+      return c;
+    };
     [rightRaw, wrongRaw] = await Promise.all([
-      fetchWikidataTerms('bones', boneQuery, cleanBone),
+      fetchWikidataTerms('bones_ta98', boneQuery, cleanBone),
       fetchWikidataTerms('dinos', dinoQuery, cleanDino),
     ]);
-    rightRaw = rightRaw.map((x) => ({ ...x, note: x.note ? `Bone · ${x.note}` : 'Real bone' }));
+    rightRaw = rightRaw.map((x) => ({ ...x, note: x.note ? `Bone · ${x.note}` : 'Real human bone' }));
     wrongRaw = wrongRaw.map((x) => ({ ...x, note: x.note ? `Dinosaur · ${x.note}` : 'Real dinosaur' }));
   }
 
@@ -296,14 +307,11 @@ const CHENNAI_AREAS = [
   { key: 'velachery', name: 'Velachery', lat: 12.9815, lon: 80.2180 },
 ];
 
-const CAFE_DECKS = [
-  ...CHENNAI_AREAS.map((a) => ({
-    key: a.key,
-    label: a.name,
-    prompt: `Pick spots in ${a.name} (dodge other Chennai areas!)`,
-  })),
-  { key: 'chennai_vs_blr', label: 'Chennai or Bengaluru?', prompt: 'Pick the REAL Chennai cafes (dodge the Bengaluru ones!)' },
-];
+const CAFE_DECKS = CHENNAI_AREAS.map((a) => ({
+  key: a.key,
+  label: a.name,
+  prompt: `Pick spots in ${a.name} (dodge other Chennai areas!)`,
+}));
 
 const cafeCache = new Map();
 
@@ -569,12 +577,139 @@ const rooms = new Map();
 const sseClients = new Map();
 const ROOM_TTL_MS = 3 * 60 * 60 * 1000;
 
+// --- Zero-dependency Firestore persistence (no-cost Starter Tier DB: puzzles-cloud-db) ---
+const FS_PROJECT = process.env.GCP_PROJECT || 'chrome-girder-73x0l';
+const FS_DB = process.env.FIRESTORE_DB || 'puzzles-cloud-db';
+const FS_BASE = `https://firestore.googleapis.com/v1/projects/${FS_PROJECT}/databases/${FS_DB}/documents/rooms`;
+let fsTokenCache = { token: null, exp: 0 };
+
+async function getFsToken() {
+  if (!process.env.K_SERVICE) return null; // skip metadata lookup locally
+  if (fsTokenCache.token && Date.now() < fsTokenCache.exp) return fsTokenCache.token;
+  try {
+    const r = await fetch('http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token', {
+      headers: { 'Metadata-Flavor': 'Google' },
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!r.ok) return null;
+    const d = await r.json();
+    if (!d.access_token) return null;
+    fsTokenCache = { token: d.access_token, exp: Date.now() + Math.max(60, (d.expires_in || 300) - 60) * 1000 };
+    return d.access_token;
+  } catch {
+    return null;
+  }
+}
+
+function serializeRoomForStorage(room) {
+  return {
+    code: room.code,
+    version: room.version || 1,
+    pack: room.pack,
+    localMode: Boolean(room.localMode),
+    turnTimerSeconds: room.turnTimerSeconds || 0,
+    turnDeadline: room.turnDeadline || null,
+    status: room.status,
+    turn: room.turn || 0,
+    firstTurn: room.firstTurn || 0,
+    winners: room.winners || [],
+    lastEliminated: room.lastEliminated ?? null,
+    fatalOptionId: room.fatalOptionId ?? null,
+    lastPick: room.lastPick || null,
+    round: room.round || 1,
+    players: room.players.map((p) => ({
+      name: p.name,
+      avatar: p.avatar,
+      token: p.token,
+      isBot: Boolean(p.isBot),
+      wins: p.wins || 0,
+      streak: p.streak || 0,
+      safePicks: p.safePicks || 0,
+      alive: p.alive !== false,
+      connected: p.connected !== false,
+    })),
+    options: room.options,
+    usedKeys: Array.from(room.usedKeys || []).slice(-160),
+    recentSubjects: room.recentSubjects || [],
+    lastEvent: room.lastEvent || '',
+    lastReaction: room.lastReaction || null,
+    updatedAt: room.updatedAt || Date.now(),
+  };
+}
+
+function persistRoom(room) {
+  if (!room || !room.code) return;
+  getFsToken().then((tok) => {
+    if (!tok) return;
+    const body = {
+      fields: {
+        payload: { stringValue: JSON.stringify(serializeRoomForStorage(room)) },
+        updatedAtMs: { integerValue: String(room.updatedAt || Date.now()) },
+      },
+    };
+    fetch(`${FS_BASE}/${encodeURIComponent(room.code)}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(4000),
+    }).catch(() => {});
+  }).catch(() => {});
+}
+
+function deleteRoomFromFirestore(code) {
+  getFsToken().then((tok) => {
+    if (!tok) return;
+    fetch(`${FS_BASE}/${encodeURIComponent(code)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${tok}` },
+      signal: AbortSignal.timeout(3000),
+    }).catch(() => {});
+  }).catch(() => {});
+}
+
+async function getRoomAsync(code) {
+  const cached = rooms.get(code);
+  if (cached) return cached;
+  const tok = await getFsToken();
+  if (!tok) return null;
+  try {
+    const r = await fetch(`${FS_BASE}/${encodeURIComponent(code)}`, {
+      headers: { Authorization: `Bearer ${tok}` },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!r.ok) return null;
+    const doc = await r.json();
+    const raw = doc.fields?.payload?.stringValue;
+    if (!raw) return null;
+    const data = JSON.parse(raw);
+    if (!data || Date.now() - (data.updatedAt || 0) > ROOM_TTL_MS) return null;
+    const restored = {
+      ...data,
+      transitioning: false,
+      transitionLabel: null,
+      timeoutHandle: null,
+      botHandle: null,
+      usedKeys: new Set(Array.isArray(data.usedKeys) ? data.usedKeys : []),
+    };
+    rooms.set(code, restored);
+    if (restored.status === 'playing') {
+      // Restore active turn/bot timer cleanly after a restart
+      scheduleTurnTimeout(restored);
+    }
+    return restored;
+  } catch {
+    return null;
+  }
+}
+
 function pruneMemory() {
   const now = Date.now();
   for (const [code, room] of rooms.entries()) {
     if (now - room.updatedAt > ROOM_TTL_MS) {
       if (room.timeoutHandle) clearTimeout(room.timeoutHandle);
+      if (room.botHandle) clearTimeout(room.botHandle);
       rooms.delete(code);
+      deleteRoomFromFirestore(code);
       const set = sseClients.get(code);
       if (set) {
         for (const res of set) { try { res.end(); } catch {} }
@@ -948,6 +1083,7 @@ function nextAliveSlot(room, currentSlot) {
 function bumpVersion(room) {
   room.version = (room.version || 0) + 1;
   room.updatedAt = Date.now();
+  persistRoom(room);
 }
 
 function scheduleBotMove(room) {
@@ -1282,6 +1418,7 @@ const server = http.createServer(async (req, res) => {
     recordUsed(room, options);
     if (instantStart) scheduleTurnTimeout(room);
     rooms.set(code, room);
+    persistRoom(room);
     return sendJson(res, 201, { code, slot: 0, playerToken: token, localMode, vsBot, room: serializeRoom(room) });
   }
 
@@ -1289,7 +1426,7 @@ const server = http.createServer(async (req, res) => {
   if (roomMatch) {
     const code = roomMatch[1].toUpperCase();
     const action = roomMatch[2] || '';
-    const room = rooms.get(code);
+    const room = await getRoomAsync(code);
     if (!room) return sendJson(res, 404, { error: 'Room not found or expired.' });
 
     if (action === '' && req.method === 'GET') {
