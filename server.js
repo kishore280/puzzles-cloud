@@ -284,24 +284,26 @@ async function buildLiveSciencePack({ deckKey, usedKeys = new Set() }) {
   };
 }
 
-// --- 100% Live Chennai Cafes (Geofabrik Postpass SQL over OpenStreetMap, free & no API key) ---
-const CAFE_DECKS = [
-  { key: 'chennai_vs_blr', label: 'Chennai or Bengaluru?', prompt: 'Pick the REAL Chennai cafes (dodge the Bengaluru ones!)' },
-  { key: 'central_chennai', label: 'Central & West Chennai', prompt: 'Pick cafes in Anna Nagar, Nungambakkam, T. Nagar, Alwarpet or Kilpauk' },
-  { key: 'south_chennai', label: 'South Chennai Cafes', prompt: 'Pick cafes in Adyar, Besant Nagar, Guindy, Velachery or Mylapore' },
+// --- 100% Live Chennai Cafes & Hangouts by Neighborhood (Geofabrik Postpass SQL over OpenStreetMap, free & no API key) ---
+const CHENNAI_AREAS = [
+  { key: 'anna_nagar', name: 'Anna Nagar', lat: 13.0850, lon: 80.2101 },
+  { key: 'nungambakkam', name: 'Nungambakkam', lat: 13.0569, lon: 80.2425 },
+  { key: 't_nagar', name: 'T. Nagar', lat: 13.0418, lon: 80.2341 },
+  { key: 'alwarpet', name: 'Alwarpet', lat: 13.0335, lon: 80.2500 },
+  { key: 'mylapore', name: 'Mylapore', lat: 13.0368, lon: 80.2676 },
+  { key: 'adyar', name: 'Adyar', lat: 13.0012, lon: 80.2565 },
+  { key: 'besant_nagar', name: 'Besant Nagar', lat: 13.0002, lon: 80.2668 },
+  { key: 'guindy', name: 'Guindy', lat: 13.0067, lon: 80.2206 },
+  { key: 'velachery', name: 'Velachery', lat: 12.9815, lon: 80.2180 },
 ];
 
-const CHENNAI_AREAS = [
-  { name: 'Anna Nagar', zone: 'central', lat: 13.0850, lon: 80.2101 },
-  { name: 'Kilpauk', zone: 'central', lat: 13.0827, lon: 80.2400 },
-  { name: 'Nungambakkam', zone: 'central', lat: 13.0569, lon: 80.2425 },
-  { name: 'T. Nagar', zone: 'central', lat: 13.0418, lon: 80.2341 },
-  { name: 'Alwarpet', zone: 'central', lat: 13.0335, lon: 80.2500 },
-  { name: 'Mylapore', zone: 'south', lat: 13.0368, lon: 80.2676 },
-  { name: 'Adyar', zone: 'south', lat: 13.0012, lon: 80.2565 },
-  { name: 'Besant Nagar', zone: 'south', lat: 13.0002, lon: 80.2668 },
-  { name: 'Guindy', zone: 'south', lat: 13.0067, lon: 80.2206 },
-  { name: 'Velachery', zone: 'south', lat: 12.9815, lon: 80.2180 },
+const CAFE_DECKS = [
+  ...CHENNAI_AREAS.map((a) => ({
+    key: a.key,
+    label: a.name,
+    prompt: `Pick spots in ${a.name} (dodge other Chennai areas!)`,
+  })),
+  { key: 'chennai_vs_blr', label: 'Chennai or Bengaluru?', prompt: 'Pick the REAL Chennai cafes (dodge the Bengaluru ones!)' },
 ];
 
 const cafeCache = new Map();
@@ -319,7 +321,9 @@ function haversineKm(lat1, lon1, lat2, lon2) {
 function cleanCafeName(raw) {
   const s = String(raw || '').replace(/\s+/g, ' ').trim();
   if (s.length < 3 || s.length > 36) return null;
-  if (/^(cafe coffee day|cafe caffee day|ccd|starbucks|aavin|aavin parlour|tea shop|coffee shop|tea time|tea boy|cafeteria|coffee|chai|bakery|recreation centre|fnf smoke shop)$/i.test(s)) return null;
+  // Filter generic labels and huge multi-branch chains so area-vs-area rounds stay fair & unambiguous
+  if (/^(cafe coffee day|cafe caffee day|ccd|starbucks|aavin|aavin parlour|aavin booth|tea shop|coffee shop|tea time|tea boy|cafeteria|coffee|chai|bakery|hot chips|recreation centre|fnf smoke shop|adyar ananda bhavan|a2b|sri krishna sweets|madras coffee house|chai kings|barista|hot breads|subway|dominos|kfc|mcdonalds|grand sweets|sangeetha|saravana bhavan|kumbakonam degree coffee)$/i.test(s)) return null;
+  if (/(adyar ananda bhavan|sri krishna sweets|madras coffee house|chai kings|cafe coffee day|aavin|hot breads|grand sweets)/i.test(s)) return null;
   if (/^[0-9\W]+$/.test(s)) return null;
   return s;
 }
@@ -329,22 +333,24 @@ async function fetchPostpassCafes(cityKey, bbox) {
   if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.items;
 
   const [minLon, minLat, maxLon, maxLat] = bbox;
-  const sql = `SELECT tags->>'name' AS name, geom FROM postpass_point WHERE tags ? 'name' AND (tags->>'amenity'='cafe' OR tags->>'cuisine' ILIKE '%coffee%' OR (tags->>'amenity' IN ('restaurant','fast_food','bakery','ice_cream') AND tags->>'name' ~* '(cafe|coffee|brew|roast|chai|bistro)')) AND ST_Within(geom, ST_MakeEnvelope(${minLon},${minLat},${maxLon},${maxLat},4326)) LIMIT 450`;
+  const sql = `SELECT tags->>'name' AS name, geom FROM postpass_point WHERE tags ? 'name' AND (tags->>'amenity'='cafe' OR tags->>'shop' IN ('bakery','coffee','tea','confectionery') OR tags->>'cuisine' ~* '(coffee|cafe|tea|bakery|dessert)' OR (tags->>'amenity' IN ('restaurant','fast_food','ice_cream') AND tags->>'name' ~* '(cafe|coffee|brew|roast|chai|bistro|tea|bake|cake|dessert|waffle|shake|lounge|house)')) AND ST_Within(geom, ST_MakeEnvelope(${minLon},${minLat},${maxLon},${maxLat},4326)) LIMIT 1200`;
   const res = await fetch('https://postpass.geofabrik.de/api/0.2/interpreter', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
     body: 'data=' + encodeURIComponent(sql),
-    signal: AbortSignal.timeout(9000),
+    signal: AbortSignal.timeout(11000),
   });
   if (!res.ok) throw new Error(`Cafe lookup failed (${res.status})`);
   const data = await res.json();
-  const seen = new Set();
-  const items = [];
+
+  // First pass: count how many distinct areas each name shows up in (drop multi-branch names)
+  const nameAreas = new Map();
+  const rawList = [];
   for (const f of data.features || []) {
     const name = cleanCafeName(f.properties?.name);
     if (!name || !f.geometry?.coordinates) continue;
     const nk = normalizeKey(name);
-    if (!nk || seen.has(nk)) continue;
+    if (!nk) continue;
     const [lon, lat] = f.geometry.coordinates;
     if (cityKey === 'chennai') {
       let best = null;
@@ -353,13 +359,25 @@ async function fetchPostpassCafes(cityKey, bbox) {
         const d = haversineKm(lat, lon, a.lat, a.lon);
         if (d < bestD) { bestD = d; best = a; }
       }
-      if (!best || bestD > 2.6) continue;
-      seen.add(nk);
-      items.push({ text: name, area: best.name, zone: best.zone, note: `${best.name} (${bestD.toFixed(1)}km)`, normKey: nk });
+      if (!best || bestD > 2.8) continue;
+      if (!nameAreas.has(nk)) nameAreas.set(nk, new Set());
+      nameAreas.get(nk).add(best.key);
+      rawList.push({ text: name, area: best.name, areaKey: best.key, lat, lon, km: bestD, normKey: nk });
     } else {
-      seen.add(nk);
-      items.push({ text: name, area: 'Bengaluru', zone: 'blr', note: 'Bengaluru cafe', normKey: nk });
+      rawList.push({ text: name, area: 'Bengaluru', areaKey: 'blr', lat, lon, km: 0, normKey: nk });
     }
+  }
+
+  const seen = new Set();
+  const items = [];
+  for (const x of rawList) {
+    if (cityKey === 'chennai' && (nameAreas.get(x.normKey)?.size || 0) > 1) continue; // skip multi-neighborhood chains
+    if (seen.has(x.normKey)) continue;
+    seen.add(x.normKey);
+    items.push({
+      ...x,
+      note: cityKey === 'chennai' ? `${x.area} (${x.km.toFixed(1)}km)` : 'Bengaluru cafe',
+    });
   }
   if (items.length > 0) cafeCache.set(cityKey, { ts: Date.now(), items });
   return items;
@@ -376,12 +394,18 @@ async function buildLiveCafePack({ deckKey, usedKeys = new Set() }) {
     rightRaw = chennai;
     const chKeys = new Set(chennai.map((x) => x.normKey));
     wrongRaw = blr.filter((x) => !chKeys.has(x.normKey));
-  } else if (chosen.key === 'central_chennai') {
-    rightRaw = chennai.filter((x) => x.zone === 'central');
-    wrongRaw = chennai.filter((x) => x.zone === 'south');
   } else {
-    rightRaw = chennai.filter((x) => x.zone === 'south');
-    wrongRaw = chennai.filter((x) => x.zone === 'central');
+    const targetArea = CHENNAI_AREAS.find((a) => a.key === chosen.key) || CHENNAI_AREAS[0];
+    // Safe: all unique spots within 2.5km of this exact neighborhood (preferring nearest)
+    rightRaw = chennai
+      .filter((x) => haversineKm(x.lat, x.lon, targetArea.lat, targetArea.lon) <= 2.5)
+      .sort((a, b) => haversineKm(a.lat, a.lon, targetArea.lat, targetArea.lon) - haversineKm(b.lat, b.lon, targetArea.lat, targetArea.lon))
+      .slice(0, 28)
+      .map((x) => ({ ...x, note: `${targetArea.name} (${haversineKm(x.lat, x.lon, targetArea.lat, targetArea.lon).toFixed(1)}km)` }));
+    // Bombs: spots unambiguously in OTHER Chennai neighborhoods (>= 3.8km away!)
+    wrongRaw = chennai
+      .filter((x) => x.areaKey !== targetArea.key && haversineKm(x.lat, x.lon, targetArea.lat, targetArea.lon) >= 3.8)
+      .map((x) => ({ ...x, note: `${x.area} (not ${targetArea.name})` }));
   }
 
   const freshRight = rightRaw.filter((x) => !usedKeys.has(x.normKey));
@@ -392,7 +416,7 @@ async function buildLiveCafePack({ deckKey, usedKeys = new Set() }) {
   const pickedWrong = shuffle(freshWrong.length >= 6 ? freshWrong : wrongPool).slice(0, 6);
 
   if (pickedRight.length < 12 || pickedWrong.length < 6) {
-    throw new Error('Could not load enough live Chennai cafes right now. Try again!');
+    throw new Error(`Not enough unique live spots for ${chosen.label} right now. Try another area!`);
   }
 
   return {
@@ -401,7 +425,7 @@ async function buildLiveCafePack({ deckKey, usedKeys = new Set() }) {
     groupKey: 'cafes',
     subjectName: chosen.key,
     emoji: '☕',
-    title: chosen.label,
+    title: chosen.key === 'chennai_vs_blr' ? 'Chennai or Bengaluru?' : `Cafes in ${chosen.label}`,
     prompt: chosen.prompt,
     correct: pickedRight,
     wrong: pickedWrong,
