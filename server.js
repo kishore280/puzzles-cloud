@@ -1201,17 +1201,125 @@ async function fetchSingleWikiThumb(rawQuery, cat, hint) {
   return (await fetchWikiSummaryThumb(q)) || (await fetchWikiSearchThumb(q));
 }
 
+async function fetchMovieMedia(title, hint = '') {
+  const cleanTitle = String(title || '').trim();
+  const titleNorm = normalizeKey(cleanTitle);
+  const yearMatch = String(hint || '').match(/\b(19|20)\d{2}\b/);
+  const year = yearMatch ? yearMatch[0] : '';
+
+  const matchTrack = (trackTitle, albumTitle) => {
+    const tNorm = normalizeKey(trackTitle || '');
+    const aNorm = normalizeKey(albumTitle || '');
+    if (!titleNorm || titleNorm.length < 2) return false;
+    return aNorm.includes(titleNorm) || tNorm.includes(titleNorm);
+  };
+
+  // Prefer tracks whose title hints at theme/BGM/title/OST when multiple match
+  const scoreTrack = (trackTitle, albumTitle) => {
+    let s = 0;
+    const combined = `${trackTitle || ''} ${albumTitle || ''}`.toLowerCase();
+    if (/original motion picture|soundtrack|\bost\b|from\s+"/i.test(combined)) s += 4;
+    if (/theme|bgm|title track|main theme|score|bloody sweet|hukum|badass/i.test(trackTitle || '')) s += 3;
+    if (normalizeKey(albumTitle || '').startsWith(titleNorm)) s += 2;
+    return s;
+  };
+
+  let bestPoster = null;
+  let bestPreview = null;
+  let bestScore = -1;
+
+  // 1) Deezer primary
+  const dzQueries = [
+    `${cleanTitle} ${year} soundtrack`.trim(),
+    `${cleanTitle} bgm`.trim(),
+  ];
+  for (const q of dzQueries) {
+    if (bestPreview && bestScore >= 4) break;
+    try {
+      const res = await fetchWithResilience(
+        `https://api.deezer.com/search?q=${encodeURIComponent(q)}&limit=10`,
+        {},
+        { timeoutMs: 4200, retries: 1 }
+      );
+      if (!res.ok) continue;
+      const d = await res.json();
+      for (const item of d.data || []) {
+        const tt = item.title_short || item.title || '';
+        const at = item.album?.title || '';
+        if (!matchTrack(tt, at)) continue;
+        const preview = typeof item.preview === 'string' && item.preview.startsWith('http') ? item.preview : null;
+        const poster = item.album?.cover_big || item.album?.cover_medium || null;
+        const sc = scoreTrack(tt, at) + (preview ? 2 : 0) + (poster ? 1 : 0);
+        if (sc > bestScore) {
+          bestScore = sc;
+          if (poster) bestPoster = poster;
+          if (preview) bestPreview = preview;
+        }
+      }
+    } catch (e) {
+      logEvent('WARNING', 'movie_deezer_failed', { title: cleanTitle, err: e.message });
+    }
+  }
+
+  // 2) iTunes fallback (great for Tamil/Indian OSTs missing on Deezer)
+  if (!bestPreview || !bestPoster) {
+    try {
+      const itQ = `${cleanTitle} ${year} soundtrack`.trim();
+      const res = await fetchWithResilience(
+        `https://itunes.apple.com/search?term=${encodeURIComponent(itQ)}&entity=song&limit=10&country=IN`,
+        {},
+        { timeoutMs: 4200, retries: 1 }
+      );
+      if (res.ok) {
+        const d = await res.json();
+        for (const item of d.results || []) {
+          const tt = item.trackName || '';
+          const at = item.collectionName || '';
+          if (!matchTrack(tt, at)) continue;
+          const preview = typeof item.previewUrl === 'string' && item.previewUrl.startsWith('http') ? item.previewUrl : null;
+          const poster = typeof item.artworkUrl100 === 'string'
+            ? item.artworkUrl100.replace('100x100bb', '600x600bb')
+            : null;
+          const sc = scoreTrack(tt, at) + (preview ? 2 : 0) + (poster ? 1 : 0);
+          if (sc > bestScore) {
+            bestScore = sc;
+            if (poster && !bestPoster) bestPoster = poster;
+            if (preview && !bestPreview) bestPreview = preview;
+          }
+        }
+      }
+    } catch (e) {
+      logEvent('WARNING', 'movie_itunes_failed', { title: cleanTitle, err: e.message });
+    }
+  }
+
+  return { poster: isGoodThumb(bestPoster) ? bestPoster : null, preview: bestPreview };
+}
+
 async function resolveTileImages(q, cat = '', hint = '') {
   const norm = `${cat}|${hint.slice(0, 24).toLowerCase()}|${q.toLowerCase().trim()}`;
   const cached = imageCache.get(norm);
-  if (cached && Date.now() - cached.ts < IMAGE_TTL_MS) return cached.urls;
+  if (cached && Date.now() - cached.ts < IMAGE_TTL_MS) {
+    return { urls: cached.urls || [], preview: cached.preview || null };
+  }
 
   return singleflight(`img:${norm}`, async () => {
     const again = imageCache.get(norm);
-    if (again && Date.now() - again.ts < IMAGE_TTL_MS) return again.urls;
+    if (again && Date.now() - again.ts < IMAGE_TTL_MS) {
+      return { urls: again.urls || [], preview: again.preview || null };
+    }
 
     let urls = [];
-    if (cat === 'celebs' && q.includes(' & ')) {
+    let preview = null;
+    if (cat === 'movies') {
+      const [media, wikiImg] = await Promise.all([
+        fetchMovieMedia(q, hint),
+        fetchSingleWikiThumb(q, 'movies', hint),
+      ]);
+      const chosen = media.poster || wikiImg;
+      if (chosen) urls = [chosen];
+      preview = media.preview || null;
+    } else if (cat === 'celebs' && q.includes(' & ')) {
       const [a, b] = q.split(' & ').map((s) => s.trim());
       const [ia, ib] = await Promise.all([
         fetchSingleWikiThumb(a, 'celebs', ''),
@@ -1222,8 +1330,8 @@ async function resolveTileImages(q, cat = '', hint = '') {
       const one = await fetchSingleWikiThumb(q, cat, hint);
       if (one) urls = [one];
     }
-    imageCache.set(norm, { ts: Date.now(), urls });
-    return urls;
+    imageCache.set(norm, { ts: Date.now(), urls, preview });
+    return { urls, preview };
   });
 }
 
@@ -1905,16 +2013,16 @@ const server = http.createServer(async (req, res) => {
     const q = cleanText(url.searchParams.get('q') || '', 80);
     const cat = cleanText(url.searchParams.get('cat') || '', 24).toLowerCase();
     const hint = cleanText(url.searchParams.get('hint') || '', 60);
-    if (!q || q.length < 2) return sendJson(res, 200, { urls: [] });
+    if (!q || q.length < 2) return sendJson(res, 200, { urls: [], preview: null });
     try {
-      const urls = await resolveTileImages(q, cat, hint);
+      const media = await resolveTileImages(q, cat, hint);
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'public, max-age=86400',
       });
-      return res.end(JSON.stringify({ urls }));
+      return res.end(JSON.stringify({ urls: media.urls || [], preview: media.preview || null }));
     } catch {
-      return sendJson(res, 200, { urls: [] });
+      return sendJson(res, 200, { urls: [], preview: null });
     }
   }
 
