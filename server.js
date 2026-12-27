@@ -395,15 +395,21 @@ async function buildLiveCafePack({ deckKey, usedKeys = new Set() }) {
     wrongRaw = blr.filter((x) => !chKeys.has(x.normKey));
   } else {
     const targetArea = CHENNAI_AREAS.find((a) => a.key === chosen.key) || CHENNAI_AREAS[0];
-    // Safe: all unique spots within 2.5km of this exact neighborhood (preferring nearest)
-    rightRaw = chennai
+    // Safe: all unique spots within 2.5km (or up to 3.2km if a quieter area needs 12)
+    let near = chennai
       .filter((x) => haversineKm(x.lat, x.lon, targetArea.lat, targetArea.lon) <= 2.5)
-      .sort((a, b) => haversineKm(a.lat, a.lon, targetArea.lat, targetArea.lon) - haversineKm(b.lat, b.lon, targetArea.lat, targetArea.lon))
+      .sort((a, b) => haversineKm(a.lat, a.lon, targetArea.lat, targetArea.lon) - haversineKm(b.lat, b.lon, targetArea.lat, targetArea.lon));
+    if (near.length < 12) {
+      near = chennai
+        .filter((x) => haversineKm(x.lat, x.lon, targetArea.lat, targetArea.lon) <= 3.2)
+        .sort((a, b) => haversineKm(a.lat, a.lon, targetArea.lat, targetArea.lon) - haversineKm(b.lat, b.lon, targetArea.lat, targetArea.lon));
+    }
+    rightRaw = near
       .slice(0, 28)
       .map((x) => ({ ...x, note: `${targetArea.name} (${haversineKm(x.lat, x.lon, targetArea.lat, targetArea.lon).toFixed(1)}km)` }));
-    // Bombs: spots unambiguously in OTHER Chennai neighborhoods (>= 3.8km away!)
+    // Bombs: spots unambiguously in OTHER Chennai neighborhoods (>= 4.0km away!)
     wrongRaw = chennai
-      .filter((x) => x.areaKey !== targetArea.key && haversineKm(x.lat, x.lon, targetArea.lat, targetArea.lon) >= 3.8)
+      .filter((x) => x.areaKey !== targetArea.key && haversineKm(x.lat, x.lon, targetArea.lat, targetArea.lon) >= 4.0)
       .map((x) => ({ ...x, note: `${x.area} (not ${targetArea.name})` }));
   }
 
