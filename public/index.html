@@ -240,12 +240,12 @@
     /* Segmented mode control */
     .segmented {
       display: inline-grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: repeat(3, 1fr);
       background: var(--surface-muted);
       padding: 0.25rem;
       border-radius: 11px;
       gap: 0.25rem;
-      width: min(100%, 380px);
+      width: min(100%, 480px);
     }
     .seg-btn {
       font: inherit;
@@ -1094,6 +1094,7 @@
         <p id="waitingSub">Cards remain hidden until the host starts the round. Share the room code above — up to 5 players can join.</p>
         <div class="actions" style="justify-content:center; margin-top:0.35rem;">
           <button type="button" class="btn-primary hidden" id="hostStartBtn" disabled>Waiting for 2+ players</button>
+          <button type="button" class="btn-secondary hidden" id="addBotBtn">Add bot</button>
         </div>
       </div>
 
@@ -1159,7 +1160,9 @@
     const customSubjectInput = document.getElementById('customSubjectInput');
     const customWrap = document.getElementById('customWrap');
     const modeOnlineBtn = document.getElementById('modeOnlineBtn');
+    const modeBotBtn = document.getElementById('modeBotBtn');
     const modeLocalBtn = document.getElementById('modeLocalBtn');
+    const addBotBtn = document.getElementById('addBotBtn');
     const p2NameWrap = document.getElementById('p2NameWrap');
     const waitingCard = document.getElementById('waitingCard');
     const playArea = document.getElementById('playArea');
@@ -1180,6 +1183,7 @@
     let activeGroup = 'tamil_actors';
     let selectedSubject = '__random__';
     let localMode = false;
+    let vsBot = false;
     let session = null;
     let currentRoom = null;
     let serverOffsetMs = 0;
@@ -1371,15 +1375,18 @@
       });
     }
 
-    function setLocalMode(isLocal) {
-      localMode = isLocal;
-      modeOnlineBtn.classList.toggle('selected', !isLocal);
-      modeLocalBtn.classList.toggle('selected', isLocal);
-      p2NameWrap.classList.toggle('hidden', !isLocal);
-      document.getElementById('createBtn').textContent = isLocal ? 'Play now' : 'Create room';
+    function setPlayMode(mode) {
+      localMode = mode === 'local';
+      vsBot = mode === 'bot';
+      modeOnlineBtn.classList.toggle('selected', mode === 'online');
+      modeBotBtn.classList.toggle('selected', mode === 'bot');
+      modeLocalBtn.classList.toggle('selected', mode === 'local');
+      p2NameWrap.classList.toggle('hidden', !localMode);
+      document.getElementById('createBtn').textContent = mode === 'online' ? 'Create room' : (mode === 'bot' ? 'Play vs Bot' : 'Play now');
     }
-    modeOnlineBtn.addEventListener('click', () => setLocalMode(false));
-    modeLocalBtn.addEventListener('click', () => setLocalMode(true));
+    modeOnlineBtn.addEventListener('click', () => setPlayMode('online'));
+    modeBotBtn.addEventListener('click', () => setPlayMode('bot'));
+    modeLocalBtn.addEventListener('click', () => setPlayMode('local'));
 
     function showView(name) {
       lobbyView.classList.toggle('hidden', name !== 'lobby');
@@ -1566,7 +1573,8 @@
           if (isOffline) div.classList.add('offline');
 
           const tag = !isLocal && i === mySlot ? ' (you)' : '';
-          const leftBadge = isOffline ? `<span class="seat-badge left">LEFT</span>` : '';
+          const botBadge = p.isBot ? `<span class="seat-badge" style="background:#edf0ff;color:#2231a1;border:1px solid #3548c7;">BOT</span>` : '';
+          const leftBadge = !p.isBot && isOffline ? `<span class="seat-badge left">LEFT</span>` : '';
           const streakBadge = (p.streak || 0) >= 2 ? `<span class="seat-badge streak">×${p.streak}</span>` : '';
           let meta;
           if (r.status === 'waiting') meta = isOffline ? 'Disconnected' : 'Ready';
@@ -1574,7 +1582,7 @@
           else if (isWin) meta = `WIN · ${p.wins} total`;
           else meta = `${p.wins} ${p.wins === 1 ? 'win' : 'wins'}${p.safePicks ? ` · ${p.safePicks} safe` : ''}`;
 
-          div.innerHTML = `<span class="seat-avatar" style="border-color:${c.border}; background:${c.bg};">${avatarHtml(p.avatar, 26)}</span><div class="seat-info"><div class="seat-name" style="color:${isTurn ? c.ink : ''};">${escapeHtml(p.name)}${tag}${leftBadge}${streakBadge}</div><div class="seat-meta">${meta}</div></div>`;
+          div.innerHTML = `<span class="seat-avatar" style="border-color:${c.border}; background:${c.bg};">${avatarHtml(p.avatar, 26)}</span><div class="seat-info"><div class="seat-name" style="color:${isTurn ? c.ink : ''};">${escapeHtml(p.name)}${tag}${botBadge}${leftBadge}${streakBadge}</div><div class="seat-meta">${meta}</div></div>`;
         }
         seats.appendChild(div);
       }
@@ -1592,13 +1600,14 @@
             : `${onlineCount} of ${r.players.length} players online`;
         document.getElementById('waitingSub').textContent =
           isHost
-            ? `Cards stay hidden until you press Start. Share room code ${r.code} so friends can take a seat.`
+            ? `Cards stay hidden until you press Start. Share room code ${r.code} or add a bot to play now.`
             : 'Cards stay hidden until the host starts the round.';
         hostStartBtn.classList.toggle('hidden', !isHost);
         hostStartBtn.disabled = r.players.length < 2;
         hostStartBtn.textContent = r.players.length < 2
           ? `Waiting for 2+ players (${r.players.length}/${maxP})`
           : `Start round (${r.players.length}/${maxP})`;
+        addBotBtn.classList.toggle('hidden', !isHost || r.players.length >= maxP);
         document.getElementById('feed').textContent = r.lastEvent || '';
         document.getElementById('reactBar').classList.add('hidden');
         document.getElementById('rematchRow').classList.add('hidden');
@@ -1608,10 +1617,10 @@
       const banner = document.getElementById('banner');
       const bannerText = document.getElementById('bannerText');
       banner.className = 'status-chip';
-      const anyOpponentLeft = !isLocal && r.players.some((p, i) => i !== mySlot && p.connected === false);
+      const anyOpponentLeft = !isLocal && r.players.some((p, i) => i !== mySlot && !p.isBot && p.connected === false);
       if (r.status === 'playing') {
         const activeP = r.players[r.turn];
-        if (!isLocal && activeP && activeP.connected === false) {
+        if (!isLocal && activeP && !activeP.isBot && activeP.connected === false) {
           banner.classList.add('warn');
           bannerText.textContent = `${activeP.name} left — waiting`;
         } else if (isLocal) {
@@ -1623,7 +1632,7 @@
         } else if (mySlot !== -1 && !r.players[mySlot]?.alive) {
           bannerText.textContent = `Out · ${activeP.name} playing`;
         } else {
-          bannerText.textContent = `${activeP.name}'s turn`;
+          bannerText.textContent = activeP.isBot ? `${activeP.name} thinking...` : `${activeP.name}'s turn`;
         }
       } else if (r.status === 'finished') {
         if (r.winners.length === 1) {
@@ -1737,8 +1746,8 @@
           sub = escapeHtml(opt.note || 'Trap');
         } else if (opt.result === 'right') {
           if (picked && picker) {
-            const label = isMine ? `${picker.avatar} You` : `${picker.avatar} ${escapeHtml(picker.name)}`;
-            sub = label;
+            const label = isMine ? 'You' : escapeHtml(picker.name);
+            sub = `<span style="display:inline-flex;align-items:center;gap:4px;justify-content:center;">${avatarHtml(picker.avatar, 16)}<span>${label}</span></span>`;
           } else {
             sub = escapeHtml(opt.note || 'Safe');
           }
@@ -1764,8 +1773,8 @@
       const sameBtn = document.getElementById('sameBtn');
       nextBtn.disabled = locked;
       sameBtn.disabled = locked;
-      const isTopic = r.category === 'science' || r.category === 'cafes';
-      const topicWord = r.category === 'cafes' ? 'area' : 'topic';
+      const isTopic = r.category === 'science' || r.category === 'cafes' || r.category === 'celebs';
+      const topicWord = r.category === 'cafes' ? 'area' : (r.category === 'celebs' ? 'deck' : 'topic');
       nextBtn.textContent = locked ? 'Dealing...' : (isTopic ? `Next round (new ${topicWord})` : 'Next round (new star)');
       sameBtn.textContent = isTopic ? `Same ${topicWord} (fresh)` : 'Same star (fresh)';
       sameBtn.classList.toggle('hidden', !r.subjectName);
@@ -1785,7 +1794,7 @@
         let payload;
         if (activeCat === 'custom' && !forceRandom) {
           payload = {
-            playerName, player2Name, avatar: hostAvatar, localMode, turnTimerSeconds, category: 'custom',
+            playerName, player2Name, avatar: hostAvatar, localMode, vsBot, turnTimerSeconds, category: 'custom',
             custom: {
               title: document.getElementById('customTitle').value.trim(),
               correct: document.getElementById('customCorrect').value.split('\n').map((s) => s.trim()).filter(Boolean),
@@ -1794,7 +1803,7 @@
           };
         } else {
           payload = {
-            playerName, player2Name, avatar: hostAvatar, localMode, turnTimerSeconds,
+            playerName, player2Name, avatar: hostAvatar, localMode, vsBot, turnTimerSeconds,
             category: activeCat === 'custom' ? 'movie' : activeCat,
             groupKey: activeCat === 'custom' ? 'tamil_actors' : activeGroup,
             subject: forceRandom ? '__random__' : (customSubjectInput.value.trim() || selectedSubject),
@@ -1821,9 +1830,26 @@
         errEl.textContent = e.message;
       } finally {
         btn.disabled = false;
-        btn.textContent = localMode ? 'Play now' : 'Create room';
+        btn.textContent = localMode ? 'Play now' : (vsBot ? 'Play vs Bot' : 'Create room');
       }
     }
+
+    addBotBtn.addEventListener('click', async () => {
+      if (!session || !currentRoom) return;
+      playTone('tap');
+      addBotBtn.disabled = true;
+      try {
+        const res = await fetch(`/api/rooms/${currentRoom.code}/add-bot`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ playerToken: session.token }),
+        });
+        const data = await res.json();
+        if (res.ok) applyRoom(data.room);
+        else document.getElementById('gameError').textContent = data.error || 'Could not add bot.';
+      } finally {
+        addBotBtn.disabled = false;
+      }
+    });
 
     hostStartBtn.addEventListener('click', async () => {
       if (!session || !currentRoom) return;

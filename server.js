@@ -950,10 +950,78 @@ function bumpVersion(room) {
   room.updatedAt = Date.now();
 }
 
+function scheduleBotMove(room) {
+  if (room.botHandle) { clearTimeout(room.botHandle); room.botHandle = null; }
+  if (room.status !== 'playing') return;
+  const active = room.players[room.turn];
+  if (!active || !active.isBot || !active.alive) return;
+
+  const scheduledRound = room.round;
+  const scheduledTurn = room.turn;
+  const delayMs = 1100 + crypto.randomInt(0, 1100);
+  room.botHandle = setTimeout(() => {
+    room.botHandle = null;
+    if (room.status !== 'playing' || room.round !== scheduledRound || room.turn !== scheduledTurn) return;
+    const unpicked = room.options.filter((o) => o.pickedBy === null);
+    if (!unpicked.length) return;
+    const safePool = unpicked.filter((o) => o.correct);
+    const bombPool = unpicked.filter((o) => !o.correct);
+    // Human-like odds: ~74% pick safe when available, ~26% fall for a bomb
+    let pickOpt;
+    if (safePool.length > 0 && (bombPool.length === 0 || crypto.randomInt(0, 100) < 74)) {
+      pickOpt = safePool[crypto.randomInt(0, safePool.length)];
+    } else if (bombPool.length > 0) {
+      pickOpt = bombPool[crypto.randomInt(0, bombPool.length)];
+    } else {
+      pickOpt = unpicked[crypto.randomInt(0, unpicked.length)];
+    }
+    applyPick(room, room.turn, pickOpt.id);
+  }, delayMs);
+}
+
+function applyPick(room, slot, optionId) {
+  const option = room.options.find((o) => o.id === Number(optionId));
+  if (!option || option.pickedBy !== null) return { error: 'Already picked.' };
+  option.pickedBy = slot;
+  const picker = room.players[slot];
+  room.lastPick = { optionId: option.id, slot, result: option.correct ? 'right' : 'wrong', text: option.text, ts: Date.now() };
+
+  if (!option.correct) {
+    room.fatalOptionId = option.id;
+    handleElimination(room, slot, `picked "${option.text}" — TRAP`);
+  } else {
+    picker.safePicks = (picker.safePicks || 0) + 1;
+    const remaining = room.options.filter((o) => o.correct && o.pickedBy === null).length;
+    if (remaining === 0) {
+      room.status = 'finished';
+      room.turnDeadline = null;
+      if (room.timeoutHandle) { clearTimeout(room.timeoutHandle); room.timeoutHandle = null; }
+      if (room.botHandle) { clearTimeout(room.botHandle); room.botHandle = null; }
+      const survivors = getAliveSlots(room);
+      room.winners = survivors;
+      room.players.forEach((p, idx) => {
+        if (survivors.includes(idx)) { p.wins += 1; p.streak = (p.streak || 0) + 1; }
+        else { p.streak = 0; }
+      });
+      room.lastEvent = `All safe cards cleared! Survivors win!`;
+    } else {
+      room.turn = nextAliveSlot(room, slot);
+      const nextP = room.players[room.turn];
+      room.lastEvent = `${picker.avatar} ${picker.name} picked "${option.text}" — safe! Over to ${nextP.avatar} ${nextP.name}.`;
+      scheduleTurnTimeout(room);
+    }
+    bumpVersion(room);
+  }
+  broadcast(room.code);
+  return { ok: true };
+}
+
 function scheduleTurnTimeout(room) {
   if (room.timeoutHandle) { clearTimeout(room.timeoutHandle); room.timeoutHandle = null; }
+  if (room.botHandle) { clearTimeout(room.botHandle); room.botHandle = null; }
   if (room.status !== 'playing' || !room.turnTimerSeconds) {
     room.turnDeadline = null;
+    if (room.status === 'playing') scheduleBotMove(room);
     return;
   }
   const deadline = Date.now() + room.turnTimerSeconds * 1000;
@@ -973,6 +1041,7 @@ function scheduleTurnTimeout(room) {
     handleElimination(room, room.turn, 'ran out of time');
     broadcast(room.code);
   }, room.turnTimerSeconds * 1000 + 250);
+  scheduleBotMove(room);
 }
 
 function handleElimination(room, slot, reasonText) {
@@ -1048,7 +1117,8 @@ function serializeRoom(room) {
       streak: p.streak || 0,
       safePicks: p.safePicks || 0,
       alive: p.alive,
-      connected: p.connected !== false,
+      isBot: Boolean(p.isBot),
+      connected: p.isBot ? true : p.connected !== false,
       color: PLAYER_COLORS[i % PLAYER_COLORS.length],
     })),
     options: isWaiting
@@ -1129,6 +1199,8 @@ const server = http.createServer(async (req, res) => {
     const playerName = cleanText(body.playerName, 20) || 'Player 1';
     const hostAvatar = sanitizeAvatar(body.avatar, 0);
     const localMode = Boolean(body.localMode);
+    const vsBot = Boolean(body.vsBot);
+    const instantStart = localMode || vsBot;
     const turnTimerSeconds = [0, 15, 20, 30].includes(Number(body.turnTimerSeconds)) ? Number(body.turnTimerSeconds) : 20;
 
     let pack;
@@ -1171,6 +1243,9 @@ const server = http.createServer(async (req, res) => {
       const p2Name = cleanText(body.player2Name, 20) || 'Player 2';
       const p2Avatar = sanitizeAvatar(body.player2Avatar, 1);
       players.push({ name: p2Name, avatar: p2Avatar === hostAvatar ? AVATARS[1] : p2Avatar, token, wins: 0, streak: 0, safePicks: 0, alive: true, connected: true });
+    } else if (vsBot) {
+      const botAvatar = AVATARS.find((a) => a !== hostAvatar) || '🐘';
+      players.push({ name: 'Kavi Bot', avatar: botAvatar, token: 'bot-' + makeToken(), isBot: true, wins: 0, streak: 0, safePicks: 0, alive: true, connected: true });
     }
 
     const room = {
@@ -1183,7 +1258,8 @@ const server = http.createServer(async (req, res) => {
       turnTimerSeconds,
       turnDeadline: null,
       timeoutHandle: null,
-      status: localMode ? 'playing' : 'waiting',
+      botHandle: null,
+      status: instantStart ? 'playing' : 'waiting',
       turn: 0,
       firstTurn: 0,
       winners: [],
@@ -1197,17 +1273,19 @@ const server = http.createServer(async (req, res) => {
       recentSubjects: [],
       lastEvent: localMode
         ? `Pass & Play! ${players[0].avatar} ${players[0].name} goes first.`
+        : vsBot
+        ? `Solo vs ${players[1].name}! ${players[0].name} goes first.`
         : `${hostAvatar} ${playerName} opened the table! Waiting for friends (up to 5)...`,
       lastReaction: null,
       updatedAt: Date.now(),
     };
     recordUsed(room, options);
-    if (localMode) scheduleTurnTimeout(room);
+    if (instantStart) scheduleTurnTimeout(room);
     rooms.set(code, room);
-    return sendJson(res, 201, { code, slot: 0, playerToken: token, localMode, room: serializeRoom(room) });
+    return sendJson(res, 201, { code, slot: 0, playerToken: token, localMode, vsBot, room: serializeRoom(room) });
   }
 
-  const roomMatch = pathname.match(/^\/api\/rooms\/([A-Z]{4,6})(?:\/(join|start|pick|rematch|react|leave|events))?$/i);
+  const roomMatch = pathname.match(/^\/api\/rooms\/([A-Z]{4,6})(?:\/(join|add-bot|start|pick|rematch|react|leave|events))?$/i);
   if (roomMatch) {
     const code = roomMatch[1].toUpperCase();
     const action = roomMatch[2] || '';
@@ -1253,7 +1331,7 @@ const server = http.createServer(async (req, res) => {
         clearInterval(ping);
         const s = sseClients.get(code);
         if (s) s.delete(res);
-        if (slot !== -1 && !room.localMode && room.players[slot]) {
+        if (slot !== -1 && !room.localMode && room.players[slot] && !room.players[slot].isBot) {
           const stillOpen = s && Array.from(s).some((c) => c._playerSlot === slot);
           if (!stillOpen) {
             const p = room.players[slot];
@@ -1289,6 +1367,26 @@ const server = http.createServer(async (req, res) => {
       bumpVersion(room);
       broadcast(code);
       return sendJson(res, 200, { code, slot, playerToken: token, room: serializeRoom(room) });
+    }
+
+    if (action === 'add-bot' && req.method === 'POST') {
+      let body;
+      try { body = await readJsonBody(req); } catch (e) { return sendJson(res, 400, { error: e.message }); }
+      if (!room.players[0] || room.players[0].token !== body.playerToken) {
+        return sendJson(res, 403, { error: 'Only the host can add a bot.' });
+      }
+      if (room.status !== 'waiting') return sendJson(res, 409, { error: 'Game already started.' });
+      if (room.players.length >= MAX_PLAYERS) return sendJson(res, 409, { error: `Room is full (max ${MAX_PLAYERS} players).` });
+      const botNames = ['Kavi Bot', 'Anbu Bot', 'Meera Bot', 'Karthik Bot'];
+      const usedAvatars = new Set(room.players.map((p) => p.avatar));
+      const botAvatar = AVATARS.find((a) => !usedAvatars.has(a)) || '🐘';
+      const botCount = room.players.filter((p) => p.isBot).length;
+      const botName = botNames[botCount % botNames.length];
+      room.players.push({ name: botName, avatar: botAvatar, token: 'bot-' + makeToken(), isBot: true, wins: 0, streak: 0, safePicks: 0, alive: true, connected: true });
+      room.lastEvent = `${botName} joined the table! (${room.players.length}/${MAX_PLAYERS})`;
+      bumpVersion(room);
+      broadcast(code);
+      return sendJson(res, 200, { room: serializeRoom(room) });
     }
 
     if (action === 'leave' && req.method === 'POST') {
@@ -1358,39 +1456,8 @@ const server = http.createServer(async (req, res) => {
         if (!room.players[slot].alive) return sendJson(res, 400, { error: 'You are out this round!' });
         if (slot !== room.turn) return sendJson(res, 400, { error: 'Wait for your turn!' });
       }
-      const option = room.options.find((o) => o.id === Number(body.optionId));
-      if (!option || option.pickedBy !== null) return sendJson(res, 400, { error: 'Already picked.', room: serializeRoom(room) });
-
-      option.pickedBy = slot;
-      const picker = room.players[slot];
-      room.lastPick = { optionId: option.id, slot, result: option.correct ? 'right' : 'wrong', text: option.text, ts: Date.now() };
-
-      if (!option.correct) {
-        room.fatalOptionId = option.id;
-        handleElimination(room, slot, `picked "${option.text}" — TRAP`);
-      } else {
-        picker.safePicks = (picker.safePicks || 0) + 1;
-        const remaining = room.options.filter((o) => o.correct && o.pickedBy === null).length;
-        if (remaining === 0) {
-          room.status = 'finished';
-          room.turnDeadline = null;
-          if (room.timeoutHandle) { clearTimeout(room.timeoutHandle); room.timeoutHandle = null; }
-          const survivors = getAliveSlots(room);
-          room.winners = survivors;
-          room.players.forEach((p, idx) => {
-            if (survivors.includes(idx)) { p.wins += 1; p.streak = (p.streak || 0) + 1; }
-            else { p.streak = 0; }
-          });
-          room.lastEvent = `All safe cards cleared! Survivors win!`;
-        } else {
-          room.turn = nextAliveSlot(room, slot);
-          const nextP = room.players[room.turn];
-          room.lastEvent = `${picker.avatar} ${picker.name} picked "${option.text}" — safe! Over to ${nextP.avatar} ${nextP.name}.`;
-          scheduleTurnTimeout(room);
-        }
-        bumpVersion(room);
-      }
-      broadcast(code);
+      const resPick = applyPick(room, slot, body.optionId);
+      if (resPick.error) return sendJson(res, 400, { error: resPick.error, room: serializeRoom(room) });
       return sendJson(res, 200, { room: serializeRoom(room) });
     }
 
