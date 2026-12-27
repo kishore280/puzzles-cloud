@@ -878,8 +878,9 @@ async function fetchChennaiMetroByLine() {
     const again = metroCache.get('all');
     if (again && Date.now() - again.ts < CACHE_TTL_MS) return again.lines;
 
-    const sparql = `SELECT DISTINCT ?stLabel ?lineLabel WHERE {
+    const sparql = `SELECT DISTINCT ?stLabel ?lineLabel ?coord WHERE {
       ?st wdt:P16 wd:Q1639576; wdt:P81 ?line.
+      OPTIONAL { ?st wdt:P625 ?coord. }
       SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
     } LIMIT 300`;
     const url = `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`;
@@ -888,15 +889,21 @@ async function fetchChennaiMetroByLine() {
       if (!res.ok) throw new Error(`Metro lookup failed (${res.status})`);
       const data = await res.json();
 
-      const stationLines = new Map(); // normKey -> { text, lines: Set }
+      const stationLines = new Map(); // normKey -> { text, lines: Set, lat, lon }
       for (const b of data.results?.bindings || []) {
         const rawSt = String(b.stLabel?.value || '').replace(/\s*metro\s*station$/i, '').trim();
         const rawLine = String(b.lineLabel?.value || '').replace(/\s*\(Chennai Metro\)$/i, '').trim();
         if (!rawSt || !rawLine || /^Q\d+$/.test(rawSt) || /^Q\d+$/.test(rawLine)) continue;
         const nk = normalizeKey(rawSt);
         if (!nk) continue;
-        if (!stationLines.has(nk)) stationLines.set(nk, { text: rawSt, lines: new Set(), normKey: nk });
-        stationLines.get(nk).lines.add(rawLine);
+        let lat = null;
+        let lon = null;
+        const m = String(b.coord?.value || '').match(/Point\(([-\d.]+)\s+([-\d.]+)\)/i);
+        if (m) { lon = Number(m[1]); lat = Number(m[2]); }
+        if (!stationLines.has(nk)) stationLines.set(nk, { text: rawSt, lines: new Set(), normKey: nk, lat, lon });
+        const entry = stationLines.get(nk);
+        entry.lines.add(rawLine);
+        if (entry.lat === null && lat !== null) { entry.lat = lat; entry.lon = lon; }
       }
 
       // Only keep single-line (non-interchange) stations so every Blue vs Green vs Yellow card is unambiguous!
@@ -905,8 +912,28 @@ async function fetchChennaiMetroByLine() {
         if (st.lines.size !== 1) continue;
         const lineName = Array.from(st.lines)[0];
         if (!lines[lineName]) lines[lineName] = [];
-        lines[lineName].push({ text: st.text, line: lineName, normKey: st.normKey });
+        lines[lineName].push({ text: st.text, line: lineName, normKey: st.normKey, lat: st.lat, lon: st.lon, pos: null });
       }
+
+      // Compute normalized position (0.08..0.92) along each line's principal geographic axis
+      for (const list of Object.values(lines)) {
+        const withCoords = list.filter((s) => Number.isFinite(s.lat) && Number.isFinite(s.lon));
+        if (withCoords.length >= 2) {
+          const lats = withCoords.map((s) => s.lat);
+          const lons = withCoords.map((s) => s.lon);
+          const latSpan = Math.max(...lats) - Math.min(...lats);
+          const lonSpan = Math.max(...lons) - Math.min(...lons);
+          const useLat = latSpan >= lonSpan;
+          const minV = useLat ? Math.min(...lats) : Math.min(...lons);
+          const maxV = useLat ? Math.max(...lats) : Math.max(...lons);
+          const span = Math.max(0.0001, maxV - minV);
+          for (const s of withCoords) {
+            const v = useLat ? s.lat : s.lon;
+            s.pos = Number((0.08 + ((v - minV) / span) * 0.84).toFixed(3));
+          }
+        }
+      }
+
       if (Object.keys(lines).length > 0) {
         metroCache.set('all', { ts: Date.now(), lines });
         return lines;
@@ -1740,6 +1767,7 @@ function buildOptionsFromPack(pack) {
       text: cleanText(item.text, 56),
       note: cleanText(item.note || '', 80),
       preview: item.preview || null,
+      pos: typeof item.pos === 'number' ? item.pos : null,
       normKey: item.normKey || normalizeKey(item.text),
       correct: true,
     })),
@@ -1747,6 +1775,7 @@ function buildOptionsFromPack(pack) {
       text: cleanText(item.text, 56),
       note: cleanText(item.note || 'Bomb!', 80),
       preview: item.preview || null,
+      pos: typeof item.pos === 'number' ? item.pos : null,
       normKey: item.normKey || normalizeKey(item.text),
       correct: false,
     })),
@@ -1957,7 +1986,7 @@ function serializeRoom(room) {
       ? []
       : room.options.map((o) =>
           o.pickedBy !== null || revealAll
-            ? { id: o.id, text: o.text, pickedBy: o.pickedBy, result: o.correct ? 'right' : 'wrong', note: o.note, preview: o.preview || null }
+            ? { id: o.id, text: o.text, pickedBy: o.pickedBy, result: o.correct ? 'right' : 'wrong', note: o.note, preview: o.preview || null, pos: typeof o.pos === 'number' ? o.pos : null }
             : { id: o.id, text: o.text, pickedBy: null, result: null }
         ),
     lastEvent: room.lastEvent,
