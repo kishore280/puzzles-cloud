@@ -568,14 +568,14 @@ async function buildLiveCelebPack({ deckKey, usedKeys = new Set() }) {
   };
 }
 
-// --- 100% Live IPL Team Players (Wikidata SPARQL wdt:P54) ---
+// --- 100% Live 2026 IPL Squads (Wikipedia 2026 <Team> season pages) ---
 const IPL_TEAMS = [
-  { key: 'CSK', label: 'CSK (Chennai)', qid: 'Q1292535' },
-  { key: 'MI', label: 'MI (Mumbai)', qid: 'Q1195237' },
-  { key: 'RCB', label: 'RCB (Bengaluru)', qid: 'Q1156897' },
-  { key: 'KKR', label: 'KKR (Kolkata)', qid: 'Q1156894' },
-  { key: 'SRH', label: 'SRH (Hyderabad)', qid: 'Q1518836' },
-  { key: 'RR', label: 'RR (Rajasthan)', qid: 'Q1209990' },
+  { key: 'CSK', label: 'CSK (Chennai)', wiki: '2026 Chennai Super Kings season', qid: 'Q1292535' },
+  { key: 'MI', label: 'MI (Mumbai)', wiki: '2026 Mumbai Indians season', qid: 'Q1195237' },
+  { key: 'RCB', label: 'RCB (Bengaluru)', wiki: '2026 Royal Challengers Bengaluru season', qid: 'Q1156897' },
+  { key: 'KKR', label: 'KKR (Kolkata)', wiki: '2026 Kolkata Knight Riders season', qid: 'Q1156894' },
+  { key: 'SRH', label: 'SRH (Hyderabad)', wiki: '2026 Sunrisers Hyderabad season', qid: 'Q1518836' },
+  { key: 'RR', label: 'RR (Rajasthan)', wiki: '2026 Rajasthan Royals season', qid: 'Q1209990' },
 ];
 const iplCache = new Map();
 
@@ -583,24 +583,65 @@ async function fetchIplPlayers(team) {
   const cached = iplCache.get(team.key);
   if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.players;
 
-  const sparql = `SELECT DISTINCT ?pLabel WHERE {
-    ?p wdt:P54 wd:${team.qid}; wdt:P106 wd:Q12299841.
-    SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
-  } LIMIT 220`;
-  const url = `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`;
-  const res = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(9000) });
-  if (!res.ok) throw new Error(`IPL lookup failed (${res.status})`);
-  const data = await res.json();
   const seen = new Set();
   const players = [];
-  for (const b of data.results?.bindings || []) {
-    const name = String(b.pLabel?.value || '').trim();
-    if (!name || /^Q\d+$/.test(name) || name.length < 3 || name.length > 30) continue;
+  const addPlayer = (rawName) => {
+    const name = String(rawName || '').replace(/\s*\(.*?\)\s*/g, '').trim();
+    if (!name || name.length < 4 || name.length > 28 || !/\s/.test(name)) return;
+    if (/^(flagicon|File:|Image:|Category:|Left-arm|Right-arm|Right-handed|Left-handed|Batsman|Batter|Bowler|All-rounder|Wicket-keeper|Captain|Vice-captain|Retained|Auction|Traded|\d{4}|₹|India|Australia|England|South Africa|New Zealand|West Indies|Sri Lanka|Afghanistan|Bangladesh|Zimbabwe|Nepal|Ireland)/i.test(name)) return;
+    if (/^(Chennai|Mumbai|Royal|Kolkata|Sunrisers|Rajasthan|Gujarat|Punjab|Delhi|Lucknow|Indian|Tamil|Karnataka)/i.test(name)) return;
     const nk = normalizeKey(name);
-    if (!nk || seen.has(nk)) continue;
+    if (!nk || seen.has(nk)) return;
     seen.add(nk);
-    players.push({ text: name, note: `Played for ${team.key}`, normKey: nk });
+    players.push({ text: name, note: `${team.key} (IPL 2026)`, normKey: nk });
+  };
+
+  // Primary: exact 2026 squad from Wikipedia
+  try {
+    const u = `https://en.wikipedia.org/w/api.php?action=query&titles=${encodeURIComponent(team.wiki)}&prop=revisions&rvprop=content&format=json&rvslots=main`;
+    const r = await fetch(u, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(9000) });
+    if (r.ok) {
+      const d = await r.json();
+      const page = Object.values(d.query?.pages || {})[0];
+      const wt = page?.revisions?.[0]?.slots?.main?.['*'] || '';
+      const secIdx = wt.search(/==\s*Squad\s*==/i);
+      if (secIdx !== -1) {
+        const slice = wt.slice(secIdx, secIdx + 14000);
+        const endIdx = slice.slice(10).search(/\n==[^=]/);
+        const squadText = endIdx > 0 ? slice.slice(0, endIdx + 10) : slice;
+        for (const line of squadText.split('\n')) {
+          const m = line.match(/\|\s*(?:data-sort-value="[^"]*"\s*\|\s*)?\[\[([^|\]]+?)(?:\|([^\]]+?))?\]\]/);
+          if (m) addPlayer(m[2] || m[1]);
+        }
+      }
+    }
+  } catch {}
+
+  // Fallback only if Wikipedia returned fewer than 12 players: active Wikidata roster (no end date, start >= 2023)
+  if (players.length < 12) {
+    try {
+      const sparql = `SELECT DISTINCT ?pLabel WHERE {
+        ?p p:P54 ?st.
+        ?st ps:P54 wd:${team.qid}.
+        FILTER NOT EXISTS { ?st pq:P582 ?end. }
+        OPTIONAL { ?st pq:P580 ?start. }
+        FILTER(!BOUND(?start) || YEAR(?start) >= 2023)
+        SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+      } LIMIT 60`;
+      const res = await fetch(`https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`, {
+        headers: { 'User-Agent': UA },
+        signal: AbortSignal.timeout(9000),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        for (const b of data.results?.bindings || []) {
+          const n = b.pLabel?.value;
+          if (n && !/^Q\d+$/.test(n)) addPlayer(n);
+        }
+      }
+    } catch {}
   }
+
   if (players.length > 0) iplCache.set(team.key, { ts: Date.now(), players });
   return players;
 }
@@ -608,7 +649,7 @@ async function fetchIplPlayers(team) {
 async function buildLiveIplPack({ teamKey, usedKeys = new Set() }) {
   const target = IPL_TEAMS.find((t) => t.key === teamKey) || IPL_TEAMS[crypto.randomInt(0, IPL_TEAMS.length)];
   const targetPlayers = await fetchIplPlayers(target);
-  if (targetPlayers.length < 12) throw new Error(`Not enough players found for ${target.key}. Try again!`);
+  if (targetPlayers.length < 12) throw new Error(`Not enough 2026 players found for ${target.key}. Try again!`);
 
   const targetKeySet = new Set(targetPlayers.map((p) => p.normKey));
   const rivals = shuffle(IPL_TEAMS.filter((t) => t.key !== target.key)).slice(0, 3);
@@ -619,10 +660,10 @@ async function buildLiveIplPack({ teamKey, usedKeys = new Set() }) {
     rivals.map(async (r) => {
       try {
         const list = await fetchIplPlayers(r);
-        for (const p of shuffle(list).slice(0, 30)) {
+        for (const p of shuffle(list).slice(0, 24)) {
           if (targetKeySet.has(p.normKey) || wrongSeen.has(p.normKey)) continue;
           wrongSeen.add(p.normKey);
-          wrongCandidates.push({ text: p.text, note: `${r.key} (not ${target.key})`, normKey: p.normKey });
+          wrongCandidates.push({ text: p.text, note: `${r.key} 2026 (not ${target.key})`, normKey: p.normKey });
         }
       } catch {}
     })
@@ -634,7 +675,7 @@ async function buildLiveIplPack({ teamKey, usedKeys = new Set() }) {
   const pickedWrong = shuffle(freshWrong.length >= 6 ? freshWrong : wrongCandidates).slice(0, 6);
 
   if (pickedRight.length < 12 || pickedWrong.length < 6) {
-    throw new Error('Could not gather enough IPL players right now. Try again!');
+    throw new Error('Could not gather enough 2026 IPL players right now. Try again!');
   }
 
   return {
@@ -643,8 +684,8 @@ async function buildLiveIplPack({ teamKey, usedKeys = new Set() }) {
     groupKey: 'ipl',
     subjectName: target.key,
     emoji: '🏏',
-    title: `Played for ${target.label}?`,
-    prompt: `Pick players who played for ${target.label} (dodge rivals!)`,
+    title: `IPL 2026: ${target.label}`,
+    prompt: `Pick ${target.label} players in IPL 2026 (dodge rivals!)`,
     correct: pickedRight,
     wrong: pickedWrong,
   };
