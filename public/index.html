@@ -1026,6 +1026,14 @@
       will-change: transform;
       animation: reactWiggle 0.44s ease-in-out 2;
     }
+    .float-react-img {
+      width: clamp(112px, 32vw, 152px);
+      height: clamp(112px, 32vw, 152px);
+      object-fit: contain;
+      display: block;
+      user-select: none;
+      -webkit-user-drag: none;
+    }
     .float-react-word {
       font-family: 'Bricolage Grotesque', system-ui, sans-serif;
       font-size: clamp(2.4rem, 11vw, 3.8rem);
@@ -1385,6 +1393,7 @@
           <button type="button" class="react-btn" data-emoji="😱" aria-label="Shock">😱</button>
           <button type="button" class="react-btn" data-emoji="👏" aria-label="Clap">👏</button>
           <button type="button" class="react-btn" data-emoji="💀" aria-label="Skull">💀</button>
+          <button type="button" class="react-btn" data-emoji="💣" aria-label="Bomb">💣</button>
           <button type="button" class="react-btn word" data-emoji="LOL">LOL</button>
           <button type="button" class="react-btn word" data-emoji="LMAO">LMAO</button>
           <button type="button" class="react-btn word" data-emoji="HAHA">HAHA</button>
@@ -1961,13 +1970,37 @@
       const active = document.querySelectorAll('.float-react');
       if (active.length >= 3) active[0].remove();
 
+      const TELEGRAM_EMOJI_MAP = {
+        '😂': 'https://cdn.jsdelivr.net/gh/Tarikul-Islam-Anik/Telegram-Animated-Emojis@main/Smileys/Face%20With%20Tears%20Of%20Joy.webp',
+        '🔥': 'https://cdn.jsdelivr.net/gh/Tarikul-Islam-Anik/Telegram-Animated-Emojis@main/Animals%20and%20Nature/Fire.webp',
+        '😱': 'https://cdn.jsdelivr.net/gh/Tarikul-Islam-Anik/Telegram-Animated-Emojis@main/Smileys/Face%20Screaming%20In%20Fear.webp',
+        '👏': 'https://cdn.jsdelivr.net/gh/Tarikul-Islam-Anik/Telegram-Animated-Emojis@main/People/Clapping%20Hands.webp',
+        '💀': 'https://cdn.jsdelivr.net/gh/Tarikul-Islam-Anik/Telegram-Animated-Emojis@main/Smileys/Skull.webp',
+        '💣': 'https://cdn.jsdelivr.net/gh/Tarikul-Islam-Anik/Telegram-Animated-Emojis@main/Objects/Bomb.webp',
+      };
       const val = String(r.emoji || '🔥');
       const isWord = /^[A-Z0-9 ]{2,10}$/.test(val);
+      const tgUrl = !isWord ? TELEGRAM_EMOJI_MAP[val] : null;
       const el = document.createElement('div');
       el.className = 'float-react';
-      const emo = document.createElement('div');
-      emo.className = isWord ? 'float-react-word' : 'float-react-emoji';
-      emo.textContent = val;
+      let emo;
+      if (tgUrl) {
+        emo = document.createElement('img');
+        emo.className = 'float-react-img';
+        emo.src = tgUrl;
+        emo.alt = val;
+        emo.decoding = 'async';
+        emo.onerror = () => {
+          const fallback = document.createElement('div');
+          fallback.className = 'float-react-emoji';
+          fallback.textContent = val;
+          emo.replaceWith(fallback);
+        };
+      } else {
+        emo = document.createElement('div');
+        emo.className = isWord ? 'float-react-word' : 'float-react-emoji';
+        emo.textContent = val;
+      }
       const lbl = document.createElement('div');
       lbl.className = 'float-react-label';
       lbl.textContent = `${r.avatar || ''} ${r.from || ''}`.trim();
