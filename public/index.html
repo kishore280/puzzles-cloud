@@ -1656,7 +1656,7 @@
     }
 
     function applyTilePhoto(btn, opt, cat, playPreview = false) {
-      if (!btn || !opt || cat === 'songs') return;
+      if (!btn || !opt || cat === 'song' || cat === 'songs' || cat === 'metro') return;
       const reqKey = `${cat}|${opt.text}|${opt.note || ''}`;
       if (btn.dataset.photoKey === reqKey) return;
       btn.dataset.photoKey = reqKey;
@@ -2184,7 +2184,8 @@
         }
 
         // Flash live Wikipedia / PokéAPI / movie poster photo (+ movie BGM, dino roar, or metro chime!)
-        if (r.category !== 'songs') {
+        if (r.category !== 'song' && r.category !== 'songs') {
+          const isMovie = r.category === 'movie' || r.category === 'movies';
           const isFreshPick = picked && (prevState === 'open' || prevState === 'pending') && isLastPick;
           if (isFreshPick && r.category === 'science' && /\bdinosaur\b/i.test(opt.note || '')) {
             playDinoRoar();
@@ -2208,7 +2209,7 @@
           }
           if (r.category !== 'metro') {
             if (picked || isFatal) {
-              applyTilePhoto(btn, opt, r.category, r.category === 'movies' && isFreshPick);
+              applyTilePhoto(btn, opt, r.category, isMovie && isFreshPick);
             } else if (isFinished && !btn.dataset.photoKey) {
               const delay = Math.min(900, revealIdx * 55);
               revealIdx += 1;

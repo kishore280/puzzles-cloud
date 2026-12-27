@@ -1184,7 +1184,7 @@ async function fetchSingleWikiThumb(rawQuery, cat, hint) {
     const poke = await fetchPokemonArt(q);
     if (poke) return poke;
   }
-  if (cat === 'movies') {
+  if (cat === 'movie' || cat === 'movies') {
     const yearMatch = String(hint || '').match(/\b(19|20)\d{2}\b/);
     const searchQ = yearMatch ? `${q} ${yearMatch[0]} film` : `${q} film`;
     return (await fetchWikiSearchThumb(searchQ)) || (await fetchWikiSummaryThumb(q));
@@ -1311,7 +1311,7 @@ async function resolveTileImages(q, cat = '', hint = '') {
 
     let urls = [];
     let preview = null;
-    if (cat === 'movies') {
+    if (cat === 'movie' || cat === 'movies') {
       const [media, wikiImg] = await Promise.all([
         fetchMovieMedia(q, hint),
         fetchSingleWikiThumb(q, 'movies', hint),
