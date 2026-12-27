@@ -1,0 +1,1213 @@
+'use strict';
+
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const PORT = Number.parseInt(process.env.PORT || '8080', 10);
+const HOST = process.env.K_SERVICE ? '0.0.0.0' : '127.0.0.1';
+const INDEX_PATH = path.join(__dirname, 'public', 'index.html');
+const indexHtml = fs.readFileSync(INDEX_PATH, 'utf8');
+
+const UA = 'puzzles-cloud-game/1.0 (https://puzzles.cloud.run)';
+const MAX_PLAYERS = 5;
+const AVATARS = ['🦊', '🐯', '🦁', '🐘', '🐼', '🐸', '🦉', '🐙', '🦄', '🐲', '🐧', '🐬'];
+const PLAYER_COLORS = [
+  { name: 'teal', bg: '#e3f5ef', border: '#177e63', ink: '#0d5441' },
+  { name: 'indigo', bg: '#eaedff', border: '#3548c7', ink: '#212e8f' },
+  { name: 'amber', bg: '#fff3d6', border: '#c27b0a', ink: '#734700' },
+  { name: 'plum', bg: '#f4eafa', border: '#8745b5', ink: '#57277a' },
+  { name: 'coral', bg: '#fdebe6', border: '#cf4826', ink: '#852911' },
+];
+
+// --- Live Song Groups (Deezer primary, iTunes fallback) ---
+const SINGER_GROUPS = {
+  tamil_songs: {
+    label: 'Tamil & South Songs',
+    emoji: '🎧',
+    country: 'IN',
+    artists: [
+      'Anirudh Ravichander',
+      'A.R. Rahman',
+      'Yuvan Shankar Raja',
+      'Harris Jayaraj',
+      'Santhosh Narayanan',
+      'G.V. Prakash Kumar',
+      'Ilaiyaraaja',
+      'D. Imman',
+      'Devi Sri Prasad',
+      'Thaman S',
+    ],
+  },
+  hindi_songs: {
+    label: 'Hindi & Bollywood Songs',
+    emoji: '🎤',
+    country: 'IN',
+    artists: [
+      'Arijit Singh',
+      'Pritam',
+      'Shreya Ghoshal',
+      'Atif Aslam',
+      'Sonu Nigam',
+      'Amit Trivedi',
+      'Jubin Nautiyal',
+      'Vishal-Shekhar',
+      'Shankar-Ehsaan-Loy',
+    ],
+  },
+  global_songs: {
+    label: 'Global Songs',
+    emoji: '🌍',
+    country: 'US',
+    artists: [
+      'Taylor Swift',
+      'The Weeknd',
+      'Ed Sheeran',
+      'Drake',
+      'Ariana Grande',
+      'Dua Lipa',
+      'Billie Eilish',
+      'Bruno Mars',
+      'Coldplay',
+      'Kendrick Lamar',
+    ],
+  },
+};
+
+// --- Live Movie Groups (Wikidata SPARQL + wbsearchentities) ---
+const MOVIE_GROUPS = {
+  tamil_actors: {
+    label: 'Tamil Actors',
+    emoji: '🎬',
+    prop: 'P161',
+    people: [
+      { name: 'Rajinikanth', qid: 'Q60068' },
+      { name: 'Vijay', qid: 'Q528496' },
+      { name: 'Ajith Kumar', qid: 'Q339896' },
+      { name: 'Kamal Haasan', qid: 'Q381477' },
+      { name: 'Dhanush', qid: 'Q331050' },
+      { name: 'Suriya', qid: null },
+      { name: 'Vikram', qid: null },
+      { name: 'Karthi', qid: null },
+      { name: 'Sivakarthikeyan', qid: null },
+      { name: 'Vijay Sethupathi', qid: null },
+    ],
+  },
+  tamil_directors: {
+    label: 'Tamil Directors',
+    emoji: '🎥',
+    prop: 'P57',
+    people: [
+      { name: 'Mani Ratnam', qid: 'Q174648' },
+      { name: 'Vetrimaaran', qid: 'Q7923771' },
+      { name: 'Lokesh Kanagaraj', qid: 'Q63150092' },
+      { name: 'S. Shankar', qid: null },
+      { name: 'Pa. Ranjith', qid: null },
+      { name: 'Gautham Vasudev Menon', qid: null },
+      { name: 'Karthik Subbaraj', qid: null },
+      { name: 'A.R. Murugadoss', qid: null },
+      { name: 'Atlee', qid: null },
+    ],
+  },
+  telugu_malayalam: {
+    label: 'Telugu & Malayalam',
+    emoji: '🌴',
+    prop: 'P161',
+    people: [
+      { name: 'Allu Arjun', qid: null },
+      { name: 'Prabhas', qid: null },
+      { name: 'Mahesh Babu', qid: null },
+      { name: 'NTR Jr.', qid: null },
+      { name: 'Ram Charan', qid: null },
+      { name: 'Mohanlal', qid: null },
+      { name: 'Mammootty', qid: null },
+      { name: 'Fahadh Faasil', qid: null },
+      { name: 'Dulquer Salmaan', qid: null },
+      { name: 'Nani', qid: null },
+    ],
+  },
+  bollywood_stars: {
+    label: 'Bollywood Stars',
+    emoji: '🇮🇳',
+    prop: 'P161',
+    people: [
+      { name: 'Shah Rukh Khan', qid: 'Q9535' },
+      { name: 'Aamir Khan', qid: null },
+      { name: 'Salman Khan', qid: null },
+      { name: 'Hrithik Roshan', qid: null },
+      { name: 'Ranbir Kapoor', qid: null },
+      { name: 'Akshay Kumar', qid: null },
+      { name: 'Ranveer Singh', qid: null },
+      { name: 'Ajay Devgn', qid: null },
+    ],
+  },
+};
+
+// --- 100% Live Science & Medical Decks (Wikidata SPARQL + PokéAPI) ---
+const SCIENCE_DECKS = [
+  { key: 'muscle_or_dino', label: 'Muscle or Dinosaur?', prompt: 'Pick the REAL muscles (dodge the dinosaurs!)' },
+  { key: 'drug_or_pokemon', label: 'Medicine or Pokémon?', prompt: 'Pick the REAL medicines (dodge the Pokémon!)' },
+  { key: 'bone_or_dino', label: 'Bone or Dinosaur?', prompt: 'Pick the REAL bones (dodge the dinosaurs!)' },
+];
+
+const scienceCache = new Map(); // key -> { ts, items: [{ text, note, normKey }] }
+
+async function fetchWikidataTerms(cacheKey, sparql, cleaner) {
+  const cached = scienceCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.items;
+
+  const url = `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`;
+  const res = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(8000) });
+  if (!res.ok) throw new Error(`Science dataset failed (${res.status})`);
+  const data = await res.json();
+
+  const seen = new Set();
+  const items = [];
+  for (const b of data.results?.bindings || []) {
+    const raw = String(b.l?.value || '').trim();
+    if (!raw || /^Q\d+$/.test(raw)) continue;
+    const desc = String(b.d?.value || '').trim().slice(0, 56);
+    const cleaned = cleaner(raw);
+    if (!cleaned || cleaned.length < 3 || cleaned.length > 34) continue;
+    const nk = normalizeKey(cleaned);
+    if (!nk || seen.has(nk)) continue;
+    seen.add(nk);
+    items.push({ text: cleaned, note: desc, normKey: nk });
+  }
+  if (items.length > 0) scienceCache.set(cacheKey, { ts: Date.now(), items });
+  return items;
+}
+
+async function fetchLivePokemon() {
+  const cached = scienceCache.get('pokemon');
+  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.items;
+
+  const offset = crypto.randomInt(0, 700);
+  const res = await fetch(`https://pokeapi.co/api/v2/pokemon?limit=120&offset=${offset}`, {
+    signal: AbortSignal.timeout(6500),
+  });
+  if (!res.ok) throw new Error(`Pokémon lookup failed (${res.status})`);
+  const data = await res.json();
+  const items = (data.results || [])
+    .map((p) => {
+      const name = String(p.name || '').split('-')[0];
+      if (!name || name.length < 3) return null;
+      const pretty = name.charAt(0).toUpperCase() + name.slice(1);
+      return { text: pretty, note: 'Pokémon (via PokéAPI)', normKey: normalizeKey(pretty) };
+    })
+    .filter(Boolean);
+  if (items.length > 0) scienceCache.set('pokemon', { ts: Date.now(), items });
+  return items;
+}
+
+function titleCase(s) {
+  return String(s || '').replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+async function buildLiveSciencePack({ deckKey, usedKeys = new Set() }) {
+  const chosen = SCIENCE_DECKS.find((d) => d.key === deckKey) || SCIENCE_DECKS[crypto.randomInt(0, SCIENCE_DECKS.length)];
+
+  const dinoQuery = `SELECT DISTINCT ?l ?d WHERE {
+    ?item wdt:P31 wd:Q23038290; rdfs:label ?l.
+    FILTER(LANG(?l)="en" && CONTAINS(LCASE(?l), "saurus") && STRLEN(?l)<24)
+    OPTIONAL { ?item schema:description ?d. FILTER(LANG(?d)="en") }
+  } LIMIT 120`;
+  const cleanDino = (s) => titleCase(s.split(/\s+/)[0]);
+
+  let rightRaw = [];
+  let wrongRaw = [];
+
+  if (chosen.key === 'muscle_or_dino') {
+    const muscleQuery = `SELECT DISTINCT ?l ?d WHERE {
+      { ?item wdt:P279 wd:Q7365. } UNION { ?item wdt:P31 wd:Q7365. }
+      ?item rdfs:label ?l.
+      FILTER(LANG(?l)="en" && STRLEN(?l)<28 && !CONTAINS(LCASE(?l),"muscle of ") && !CONTAINS(LCASE(?l),"agonist") && !CONTAINS(LCASE(?l),"synergist"))
+      OPTIONAL { ?item schema:description ?d. FILTER(LANG(?d)="en") }
+    } LIMIT 120`;
+    const cleanMuscle = (s) => titleCase(s.replace(/\b(muscles?|musculus)\b/gi, '').replace(/\s+/g, ' ').trim());
+    [rightRaw, wrongRaw] = await Promise.all([
+      fetchWikidataTerms('muscles', muscleQuery, cleanMuscle),
+      fetchWikidataTerms('dinos', dinoQuery, cleanDino),
+    ]);
+    rightRaw = rightRaw.map((x) => ({ ...x, note: x.note ? `Muscle · ${x.note}` : 'Real muscle' }));
+    wrongRaw = wrongRaw.map((x) => ({ ...x, note: x.note ? `Dinosaur · ${x.note}` : 'Real dinosaur' }));
+  } else if (chosen.key === 'drug_or_pokemon') {
+    const drugQuery = `SELECT DISTINCT ?l ?d WHERE {
+      ?item wdt:P31 wd:Q12140; rdfs:label ?l.
+      FILTER(LANG(?l)="en" && STRLEN(?l)<20 && !CONTAINS(LCASE(?l)," ") && !CONTAINS(LCASE(?l),"drug") && !CONTAINS(LCASE(?l),"antibiotic"))
+      OPTIONAL { ?item schema:description ?d. FILTER(LANG(?d)="en") }
+    } LIMIT 140`;
+    const cleanDrug = (s) => titleCase(s.trim());
+    [rightRaw, wrongRaw] = await Promise.all([
+      fetchWikidataTerms('drugs', drugQuery, cleanDrug),
+      fetchLivePokemon(),
+    ]);
+    rightRaw = rightRaw.map((x) => ({ ...x, note: x.note ? `Medicine · ${x.note}` : 'Real medicine' }));
+  } else {
+    const boneQuery = `SELECT DISTINCT ?l ?d WHERE {
+      { ?item wdt:P279 wd:Q265868. } UNION { ?item wdt:P31 wd:Q265868. }
+      ?item rdfs:label ?l.
+      FILTER(LANG(?l)="en" && STRLEN(?l)<24 && !CONTAINS(LCASE(?l),"as food") && LCASE(?l)!="bone")
+      OPTIONAL { ?item schema:description ?d. FILTER(LANG(?d)="en") }
+    } LIMIT 140`;
+    const cleanBone = (s) => titleCase(s.replace(/\bbones?\b/gi, '').replace(/\s+/g, ' ').trim());
+    [rightRaw, wrongRaw] = await Promise.all([
+      fetchWikidataTerms('bones', boneQuery, cleanBone),
+      fetchWikidataTerms('dinos', dinoQuery, cleanDino),
+    ]);
+    rightRaw = rightRaw.map((x) => ({ ...x, note: x.note ? `Bone · ${x.note}` : 'Real bone' }));
+    wrongRaw = wrongRaw.map((x) => ({ ...x, note: x.note ? `Dinosaur · ${x.note}` : 'Real dinosaur' }));
+  }
+
+  const freshRight = rightRaw.filter((x) => !usedKeys.has(x.normKey));
+  const freshWrong = wrongRaw.filter((x) => !usedKeys.has(x.normKey));
+  const pickedRight = shuffle(freshRight.length >= 12 ? freshRight : rightRaw).slice(0, 12);
+  const rightSet = new Set(pickedRight.map((x) => x.normKey));
+  const wrongPool = (freshWrong.length >= 6 ? freshWrong : wrongRaw).filter((x) => !rightSet.has(x.normKey));
+  const pickedWrong = shuffle(wrongPool).slice(0, 6);
+
+  if (pickedRight.length < 12 || pickedWrong.length < 6) {
+    throw new Error('Could not load enough live entries right now. Try again!');
+  }
+
+  return {
+    id: `science:${chosen.key}`,
+    category: 'science',
+    groupKey: 'science',
+    subjectName: chosen.key,
+    emoji: '🧬',
+    title: chosen.label,
+    prompt: chosen.prompt,
+    correct: pickedRight,
+    wrong: pickedWrong,
+  };
+}
+
+const songCache = new Map();
+const movieCache = new Map();
+const qidCache = new Map();
+const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+
+const rooms = new Map();
+const sseClients = new Map();
+const ROOM_TTL_MS = 3 * 60 * 60 * 1000;
+
+function pruneMemory() {
+  const now = Date.now();
+  for (const [code, room] of rooms.entries()) {
+    if (now - room.updatedAt > ROOM_TTL_MS) {
+      if (room.timeoutHandle) clearTimeout(room.timeoutHandle);
+      rooms.delete(code);
+      const set = sseClients.get(code);
+      if (set) {
+        for (const res of set) { try { res.end(); } catch {} }
+        sseClients.delete(code);
+      }
+    }
+  }
+  for (const [k, v] of songCache.entries()) if (now - v.ts > CACHE_TTL_MS) songCache.delete(k);
+  for (const [k, v] of movieCache.entries()) if (now - v.ts > CACHE_TTL_MS) movieCache.delete(k);
+}
+setInterval(pruneMemory, 15 * 60 * 1000).unref();
+
+function makeCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  let out = '';
+  for (let i = 0; i < 4; i++) out += chars[crypto.randomInt(0, chars.length)];
+  return rooms.has(out) ? makeCode() : out;
+}
+
+function makeToken() {
+  return crypto.randomBytes(16).toString('hex');
+}
+
+function shuffle(arr) {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(0, i + 1);
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+function cleanText(val, maxLen = 60) {
+  return String(val || '').trim().slice(0, maxLen);
+}
+
+function sanitizeAvatar(val, fallbackIdx = 0) {
+  return AVATARS.includes(val) ? val : AVATARS[fallbackIdx % AVATARS.length];
+}
+
+function normalizeKey(str) {
+  return String(str || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function cleanTrackTitle(title) {
+  return String(title || '')
+    .replace(/\s*\(from\s+["']?[^)"']+["']?\)/gi, '')
+    .replace(/\s*\[from\s+["']?[^\]"']+["']?\]/gi, '')
+    .replace(/\s*-\s*(from|original|single|version|remix|instrumental|karaoke|lofi|slowed).*$/i, '')
+    .replace(/\s*\((feat|ft|with|remix|instrumental|karaoke|acoustic|live|slowed|reverb|extended|radio|unplugged)[^)]*\)/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function artistMatches(artistName, targetQuery) {
+  const hay = normalizeKey(artistName);
+  const tokens = String(targetQuery || '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3 && !['the', 'and', 'feat'].includes(t));
+  if (tokens.length === 0) return hay.includes(normalizeKey(targetQuery));
+  return tokens.some((t) => hay.includes(t));
+}
+
+// --- Live Songs: Deezer primary, iTunes fallback ---
+async function fetchArtistSongs(artistName, country = 'IN') {
+  const key = `${country}:${artistName.toLowerCase()}`;
+  const cached = songCache.get(key);
+  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.songs;
+
+  const seen = new Set();
+  const songs = [];
+
+  function addSong(rawTitle, rawArtist, rawAlbum, rawPreview) {
+    if (!rawTitle || !rawArtist) return;
+    if (!artistMatches(rawArtist, artistName)) return;
+    if (/\b(karaoke|instrumental|tribute|ringtone|dialogue|teaser|bgm)\b/i.test(rawTitle)) return;
+    const cleanTitle = cleanTrackTitle(rawTitle);
+    if (cleanTitle.length < 2 || cleanTitle.length > 52) return;
+    const nk = normalizeKey(cleanTitle);
+    if (!nk || seen.has(nk)) return;
+    seen.add(nk);
+    const album = cleanTrackTitle(rawAlbum || '').slice(0, 40);
+    const preview = typeof rawPreview === 'string' && rawPreview.startsWith('http') ? rawPreview : null;
+    songs.push({ text: cleanTitle, note: album || rawArtist.slice(0, 40), artist: rawArtist, preview, normKey: nk });
+  }
+
+  try {
+    const dzUrl = `https://api.deezer.com/search?q=artist:${encodeURIComponent('"' + artistName + '"')}&limit=80`;
+    const dzRes = await fetch(dzUrl, { signal: AbortSignal.timeout(6500) });
+    if (dzRes.ok) {
+      const dzData = await dzRes.json();
+      for (const item of dzData.data || []) addSong(item.title_short || item.title, item.artist?.name, item.album?.title, item.preview);
+    }
+  } catch {}
+
+  if (songs.length < 10) {
+    try {
+      const dzUrl2 = `https://api.deezer.com/search?q=${encodeURIComponent(artistName)}&limit=80`;
+      const dzRes2 = await fetch(dzUrl2, { signal: AbortSignal.timeout(6500) });
+      if (dzRes2.ok) {
+        const dzData2 = await dzRes2.json();
+        for (const item of dzData2.data || []) addSong(item.title_short || item.title, item.artist?.name, item.album?.title, item.preview);
+      }
+    } catch {}
+  }
+
+  if (songs.length < 7) {
+    try {
+      const itUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(artistName)}&entity=song&limit=80&country=${encodeURIComponent(country)}`;
+      const itRes = await fetch(itUrl, { signal: AbortSignal.timeout(6500) });
+      if (itRes.ok) {
+        const itData = await itRes.json();
+        for (const item of itData.results || []) addSong(item.trackName, item.artistName, item.collectionName, item.previewUrl);
+      }
+    } catch {}
+  }
+
+  if (songs.length > 0) songCache.set(key, { ts: Date.now(), songs });
+  return songs;
+}
+
+// --- Live Movies: Wikidata SPARQL + wbsearchentities ---
+async function resolveQid(name, knownQid = null) {
+  if (knownQid) return knownQid;
+  const lk = name.toLowerCase().trim();
+  if (qidCache.has(lk)) return qidCache.get(lk);
+
+  const searchTerms = [name];
+  if (lk === 'suriya') searchTerms.unshift('Suriya actor');
+  if (lk === 'vikram') searchTerms.unshift('Vikram Tamil actor');
+  if (lk === 'karthi') searchTerms.unshift('Karthi actor');
+  if (lk === 'ntr jr.' || lk === 'jr ntr') searchTerms.unshift('N. T. Rama Rao Jr.');
+  if (lk === 's. shankar') searchTerms.unshift('S. Shankar director');
+
+  for (const term of searchTerms) {
+    const url = `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(term)}&language=en&format=json&limit=5`;
+    const res = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(5500) });
+    if (!res.ok) continue;
+    const data = await res.json();
+    const hits = data.search || [];
+    const best =
+      hits.find((h) => /indian|tamil|telugu|malayalam|hindi|bollywood/i.test(h.description || '') && /actor|actress|director|filmmaker/i.test(h.description || '')) ||
+      hits.find((h) => /actor|actress|director|filmmaker/i.test(h.description || '')) ||
+      null;
+    if (best && best.id) {
+      qidCache.set(lk, best.id);
+      return best.id;
+    }
+  }
+  return null;
+}
+
+async function fetchPersonMovies(name, knownQid = null, prop = 'P161') {
+  const cacheKey = `${prop}:${name.toLowerCase()}`;
+  const cached = movieCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.movies;
+
+  const qid = await resolveQid(name, knownQid);
+  if (!qid) throw new Error(`Could not find "${name}" in the movie database.`);
+
+  const sparql = `SELECT DISTINCT ?film ?filmLabel ?year WHERE {
+    ?film wdt:P31 wd:Q11424; wdt:${prop} wd:${qid}.
+    OPTIONAL { ?film wdt:P577 ?date. BIND(YEAR(?date) AS ?year) }
+    SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+  } ORDER BY DESC(?year) LIMIT 80`;
+
+  const url = `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`;
+  const res = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(8000) });
+  if (!res.ok) throw new Error(`Movie lookup failed (${res.status})`);
+  const data = await res.json();
+
+  const seen = new Set();
+  const movies = [];
+  for (const b of data.results?.bindings || []) {
+    const title = String(b.filmLabel?.value || '').trim();
+    if (!title || /^Q\d+$/.test(title)) continue;
+    if (title.length < 2 || title.length > 48) continue;
+    if (/^(thalapathy|ak|sk|suriya|dhanush|vijay|ajith|kamal|kh|t|ssmb|ntr|rc|aa)\s*\d+$/i.test(title)) continue;
+    const nk = normalizeKey(title);
+    if (!nk || seen.has(nk)) continue;
+    seen.add(nk);
+    const year = b.year?.value ? String(b.year.value) : '';
+    movies.push({ text: title, note: year ? `${year}` : 'Film', normKey: nk });
+  }
+  movieCache.set(cacheKey, { ts: Date.now(), movies });
+  return movies;
+}
+
+async function buildLiveMoviePack({ groupKey, personName, usedKeys = new Set(), recentSubjects = [] }) {
+  const gKey = MOVIE_GROUPS[groupKey] ? groupKey : 'tamil_actors';
+  const group = MOVIE_GROUPS[gKey];
+
+  let targetName = cleanText(personName, 48);
+  let targetQid = null;
+
+  if (!targetName || targetName === '__random__') {
+    const excluded = new Set(recentSubjects.map((s) => s.toLowerCase()));
+    const pool = group.people.filter((p) => !excluded.has(p.name.toLowerCase()));
+    const list = pool.length ? pool : group.people;
+    const chosen = list[crypto.randomInt(0, list.length)];
+    targetName = chosen.name;
+    targetQid = chosen.qid;
+  } else {
+    const known = group.people.find((p) => p.name.toLowerCase() === targetName.toLowerCase());
+    if (known) targetQid = known.qid;
+  }
+
+  const targetMovies = await fetchPersonMovies(targetName, targetQid, group.prop);
+  if (targetMovies.length < 12) throw new Error(`Not enough movies found for "${targetName}". Try another star!`);
+
+  const fresh = targetMovies.filter((m) => !usedKeys.has(m.normKey));
+  const topPool = (fresh.length >= 16 ? fresh : targetMovies).slice(0, 38);
+  const pickedRight = shuffle(topPool).slice(0, 12);
+  const rightKeys = new Set(pickedRight.map((m) => m.normKey));
+  const allTargetKeys = new Set(targetMovies.map((m) => m.normKey));
+
+  const rivals = shuffle(group.people.filter((p) => p.name.toLowerCase() !== targetName.toLowerCase())).slice(0, 4);
+  const wrongCandidates = [];
+  const wrongSeen = new Set([...rightKeys, ...allTargetKeys]);
+
+  await Promise.all(
+    rivals.map(async (r) => {
+      try {
+        const list = await fetchPersonMovies(r.name, r.qid, group.prop);
+        for (const m of shuffle(list.slice(0, 28)).slice(0, 8)) {
+          if (wrongSeen.has(m.normKey)) continue;
+          wrongSeen.add(m.normKey);
+          wrongCandidates.push({
+            text: m.text,
+            note: group.prop === 'P57' ? `Dir. ${r.name}` : `${r.name}${m.note && m.note !== 'Film' ? ' (' + m.note + ')' : ''}`,
+            normKey: m.normKey,
+          });
+        }
+      } catch {}
+    })
+  );
+
+  if (wrongCandidates.length < 6) throw new Error('Could not gather enough decoy movies right now. Try again!');
+  const freshWrong = wrongCandidates.filter((m) => !usedKeys.has(m.normKey));
+  const pickedWrong = shuffle(freshWrong.length >= 6 ? freshWrong : wrongCandidates).slice(0, 6);
+  const isDir = group.prop === 'P57';
+  return {
+    id: `movie:${gKey}:${targetName}`,
+    category: 'movie',
+    groupKey: gKey,
+    subjectName: targetName,
+    emoji: group.emoji,
+    title: isDir ? `Directed by ${targetName}` : `Movies of ${targetName}`,
+    prompt: isDir ? `Pick a movie directed by ${targetName}` : `Pick a movie starring ${targetName}`,
+    correct: pickedRight.map((m) => ({ text: m.text, note: m.note, normKey: m.normKey })),
+    wrong: pickedWrong,
+  };
+}
+
+async function buildLiveSingerPack({ groupKey, artistName, usedKeys = new Set(), recentSubjects = [] }) {
+  const gKey = SINGER_GROUPS[groupKey] ? groupKey : 'tamil_songs';
+  const group = SINGER_GROUPS[gKey];
+
+  let chosenArtist = cleanText(artistName, 48);
+  if (!chosenArtist || chosenArtist === '__random__') {
+    const excluded = new Set(recentSubjects.map((s) => s.toLowerCase()));
+    const pool = group.artists.filter((a) => !excluded.has(a.toLowerCase()));
+    const list = pool.length ? pool : group.artists;
+    chosenArtist = list[crypto.randomInt(0, list.length)];
+  }
+
+  let targetSongs = await fetchArtistSongs(chosenArtist, group.country);
+  if (targetSongs.length < 12 && group.country !== 'US') {
+    const more = await fetchArtistSongs(chosenArtist, 'US');
+    const seen = new Set(targetSongs.map((s) => s.normKey));
+    for (const s of more) if (!seen.has(s.normKey)) { seen.add(s.normKey); targetSongs.push(s); }
+  }
+  if (targetSongs.length < 12) throw new Error(`Not enough songs found for "${chosenArtist}". Try another singer!`);
+
+  const fresh = targetSongs.filter((s) => !usedKeys.has(s.normKey));
+  const pickedRight = shuffle(fresh.length >= 12 ? fresh : targetSongs).slice(0, 12);
+  const rightKeys = new Set(pickedRight.map((s) => s.normKey));
+
+  const rivals = shuffle(
+    group.artists.filter((a) => !artistMatches(a, chosenArtist) && a.toLowerCase() !== chosenArtist.toLowerCase())
+  ).slice(0, 4);
+
+  const wrongCandidates = [];
+  const wrongSeen = new Set(rightKeys);
+
+  await Promise.all(
+    rivals.map(async (rival) => {
+      try {
+        const list = await fetchArtistSongs(rival, group.country);
+        for (const s of shuffle(list).slice(0, 14)) {
+          if (artistMatches(s.artist, chosenArtist)) continue;
+          if (wrongSeen.has(s.normKey)) continue;
+          wrongSeen.add(s.normKey);
+          wrongCandidates.push({ text: s.text, note: `By ${rival}`, preview: s.preview || null, normKey: s.normKey });
+        }
+      } catch {}
+    })
+  );
+
+  if (wrongCandidates.length < 6) throw new Error('Could not gather enough decoy songs right now. Try again!');
+  const freshWrong = wrongCandidates.filter((s) => !usedKeys.has(s.normKey));
+  const pickedWrong = shuffle(freshWrong.length >= 6 ? freshWrong : wrongCandidates).slice(0, 6);
+  return {
+    id: `song:${gKey}:${chosenArtist}`,
+    category: 'song',
+    groupKey: gKey,
+    subjectName: chosenArtist,
+    emoji: group.emoji,
+    title: `Songs by ${chosenArtist}`,
+    prompt: `Pick a song by ${chosenArtist}`,
+    correct: pickedRight.map((s) => ({ text: s.text, note: s.note, preview: s.preview || null, normKey: s.normKey })),
+    wrong: pickedWrong,
+  };
+}
+
+function buildCustomPack(custom) {
+  const title = cleanText(custom.title, 48) || 'Custom Challenge';
+  const prompt = cleanText(custom.prompt, 80) || `Pick a right answer for ${title}`;
+  const correctList = (Array.isArray(custom.correct) ? custom.correct : []).map((s) => cleanText(s, 56)).filter(Boolean);
+  const wrongList = (Array.isArray(custom.wrong) ? custom.wrong : []).map((s) => cleanText(s, 56)).filter(Boolean);
+  if (correctList.length < 7 || wrongList.length < 5) {
+    throw new Error('Custom game needs at least 7 right answers and 5 wrong traps (up to 12 safe + 6 bombs).');
+  }
+  return {
+    id: 'custom',
+    category: 'custom',
+    groupKey: 'custom',
+    subjectName: null,
+    emoji: '✨',
+    title,
+    prompt,
+    correct: correctList.slice(0, 12).map((text) => ({ text, note: 'Safe!' })),
+    wrong: wrongList.slice(0, 6).map((text) => ({ text, note: 'Bomb!' })),
+  };
+}
+
+function buildOptionsFromPack(pack) {
+  const raw = [
+    ...pack.correct.slice(0, 12).map((item) => ({
+      text: cleanText(item.text, 56),
+      note: cleanText(item.note || '', 80),
+      preview: item.preview || null,
+      normKey: item.normKey || normalizeKey(item.text),
+      correct: true,
+    })),
+    ...pack.wrong.slice(0, 6).map((item) => ({
+      text: cleanText(item.text, 56),
+      note: cleanText(item.note || 'Bomb!', 80),
+      preview: item.preview || null,
+      normKey: item.normKey || normalizeKey(item.text),
+      correct: false,
+    })),
+  ];
+  return shuffle(raw).map((item, idx) => ({ ...item, id: idx, pickedBy: null }));
+}
+
+function getAliveSlots(room) {
+  return room.players.map((p, i) => (p && p.alive ? i : -1)).filter((i) => i !== -1);
+}
+
+function nextAliveSlot(room, currentSlot) {
+  const len = room.players.length;
+  for (let step = 1; step <= len; step++) {
+    const idx = (currentSlot + step) % len;
+    if (room.players[idx] && room.players[idx].alive) return idx;
+  }
+  return currentSlot;
+}
+
+function bumpVersion(room) {
+  room.version = (room.version || 0) + 1;
+  room.updatedAt = Date.now();
+}
+
+function scheduleTurnTimeout(room) {
+  if (room.timeoutHandle) { clearTimeout(room.timeoutHandle); room.timeoutHandle = null; }
+  if (room.status !== 'playing' || !room.turnTimerSeconds) {
+    room.turnDeadline = null;
+    return;
+  }
+  const deadline = Date.now() + room.turnTimerSeconds * 1000;
+  const scheduledRound = room.round;
+  const scheduledTurn = room.turn;
+  room.turnDeadline = deadline;
+  room.timeoutHandle = setTimeout(() => {
+    // Guard against stale timers firing after a pick, rematch, or round change
+    if (
+      room.status !== 'playing' ||
+      room.round !== scheduledRound ||
+      room.turn !== scheduledTurn ||
+      room.turnDeadline !== deadline
+    ) {
+      return;
+    }
+    handleElimination(room, room.turn, 'ran out of time');
+    broadcast(room.code);
+  }, room.turnTimerSeconds * 1000 + 250);
+}
+
+function handleElimination(room, slot, reasonText) {
+  const player = room.players[slot];
+  if (!player || !player.alive) return;
+  player.alive = false;
+  room.lastEliminated = slot;
+
+  const alive = getAliveSlots(room);
+  if (alive.length <= 1) {
+    room.status = 'finished';
+    room.turnDeadline = null;
+    if (room.timeoutHandle) { clearTimeout(room.timeoutHandle); room.timeoutHandle = null; }
+    if (alive.length === 1) {
+      const winnerSlot = alive[0];
+      room.winners = [winnerSlot];
+      room.players.forEach((p, idx) => {
+        if (idx === winnerSlot) {
+          p.wins += 1;
+          p.streak = (p.streak || 0) + 1;
+        } else {
+          p.streak = 0;
+        }
+      });
+      room.lastEvent = `${player.avatar} ${player.name} ${reasonText}! ${room.players[winnerSlot].avatar} ${room.players[winnerSlot].name} wins!`;
+    } else {
+      room.winners = [];
+      room.players.forEach((p) => { p.streak = 0; });
+      room.lastEvent = 'Round over!';
+    }
+  } else {
+    room.turn = nextAliveSlot(room, slot);
+    const nextP = room.players[room.turn];
+    room.lastEvent = `${player.avatar} ${player.name} ${reasonText} — OUT! Over to ${nextP.avatar} ${nextP.name}.`;
+    scheduleTurnTimeout(room);
+  }
+  bumpVersion(room);
+}
+
+function serializeRoom(room) {
+  const isWaiting = room.status === 'waiting';
+  const revealAll = room.status === 'finished';
+  return {
+    code: room.code,
+    version: room.version || 1,
+    serverNow: Date.now(),
+    transitioning: Boolean(room.transitioning),
+    transitionLabel: room.transitionLabel || null,
+    category: room.pack.category,
+    groupKey: room.pack.groupKey,
+    subjectName: isWaiting ? null : room.pack.subjectName,
+    emoji: room.pack.emoji || '🎉',
+    // Hide the exact prompt & options while waiting so nobody gets a sneak peek!
+    title: isWaiting ? `${room.pack.emoji} Round ready` : room.pack.title,
+    prompt: isWaiting ? null : room.pack.prompt,
+    localMode: Boolean(room.localMode),
+    maxPlayers: MAX_PLAYERS,
+    turnTimerSeconds: room.turnTimerSeconds || 0,
+    turnDeadline: isWaiting ? null : room.turnDeadline,
+    status: room.status,
+    turn: room.turn,
+    winners: room.winners || [],
+    lastEliminated: room.lastEliminated,
+    fatalOptionId: revealAll ? (room.fatalOptionId ?? null) : null,
+    lastPick: room.lastPick || null,
+    safeRemaining: isWaiting ? room.options.filter((o) => o.correct).length : room.options.filter((o) => o.correct && o.pickedBy === null).length,
+    trapCount: room.options.filter((o) => !o.correct).length,
+    round: room.round,
+    players: room.players.map((p, i) => ({
+      name: p.name,
+      avatar: p.avatar,
+      wins: p.wins,
+      streak: p.streak || 0,
+      safePicks: p.safePicks || 0,
+      alive: p.alive,
+      connected: p.connected !== false,
+      color: PLAYER_COLORS[i % PLAYER_COLORS.length],
+    })),
+    options: isWaiting
+      ? []
+      : room.options.map((o) =>
+          o.pickedBy !== null || revealAll
+            ? { id: o.id, text: o.text, pickedBy: o.pickedBy, result: o.correct ? 'right' : 'wrong', note: o.note, preview: o.preview || null }
+            : { id: o.id, text: o.text, pickedBy: null, result: null }
+        ),
+    lastEvent: room.lastEvent,
+    lastReaction: room.lastReaction || null,
+  };
+}
+
+function broadcast(code) {
+  const room = rooms.get(code);
+  const clients = sseClients.get(code);
+  if (!room || !clients) return;
+  const payload = `data: ${JSON.stringify(serializeRoom(room))}\n\n`;
+  for (const res of clients) {
+    try { res.write(payload); } catch { clients.delete(res); }
+  }
+}
+
+function sendJson(res, status, data) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(data));
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+      if (body.length > 32 * 1024) { reject(new Error('Body too large')); req.destroy(); }
+    });
+    req.on('end', () => {
+      if (!body) return resolve({});
+      try { resolve(JSON.parse(body)); } catch { reject(new Error('Invalid JSON')); }
+    });
+    req.on('error', reject);
+  });
+}
+
+function recordUsed(room, options) {
+  for (const o of options) if (o.normKey) room.usedKeys.add(o.normKey);
+  if (room.pack.subjectName) {
+    room.recentSubjects.push(room.pack.subjectName);
+    if (room.recentSubjects.length > 8) room.recentSubjects.shift();
+  }
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  const pathname = url.pathname;
+
+  if (pathname === '/healthz') return sendJson(res, 200, { status: 'ok', app: 'puzzles' });
+
+  if (pathname === '/api/catalog' && req.method === 'GET') {
+    return sendJson(res, 200, {
+      avatars: AVATARS,
+      maxPlayers: MAX_PLAYERS,
+      movies: Object.entries(MOVIE_GROUPS).map(([key, g]) => ({
+        key, label: g.label, emoji: g.emoji, people: g.people.map((p) => p.name),
+      })),
+      songs: Object.entries(SINGER_GROUPS).map(([key, g]) => ({
+        key, label: g.label, emoji: g.emoji, artists: g.artists,
+      })),
+      science: SCIENCE_DECKS.map((d) => ({ key: d.key, label: d.label, prompt: d.prompt })),
+    });
+  }
+
+  if (pathname === '/api/rooms' && req.method === 'POST') {
+    let body;
+    try { body = await readJsonBody(req); } catch (e) { return sendJson(res, 400, { error: e.message }); }
+    const playerName = cleanText(body.playerName, 20) || 'Player 1';
+    const hostAvatar = sanitizeAvatar(body.avatar, 0);
+    const localMode = Boolean(body.localMode);
+    const turnTimerSeconds = [0, 15, 20, 30].includes(Number(body.turnTimerSeconds)) ? Number(body.turnTimerSeconds) : 20;
+
+    let pack;
+    try {
+      if (body.category === 'custom') {
+        pack = buildCustomPack(body.custom || {});
+      } else if (body.category === 'science') {
+        pack = await buildLiveSciencePack({
+          deckKey: body.subject === '__random__' ? null : body.subject,
+        });
+      } else if (body.category === 'movie') {
+        pack = await buildLiveMoviePack({
+          groupKey: body.groupKey,
+          personName: body.subject === '__random__' ? '__random__' : body.subject,
+        });
+      } else {
+        pack = await buildLiveSingerPack({
+          groupKey: body.groupKey,
+          artistName: body.subject === '__random__' ? '__random__' : body.subject,
+        });
+      }
+    } catch (e) {
+      return sendJson(res, 400, { error: e.message || 'Could not load live round right now.' });
+    }
+
+    const code = makeCode();
+    const token = makeToken();
+    const options = buildOptionsFromPack(pack);
+
+    let players = [{ name: playerName, avatar: hostAvatar, token, wins: 0, streak: 0, safePicks: 0, alive: true, connected: true }];
+    if (localMode) {
+      const p2Name = cleanText(body.player2Name, 20) || 'Player 2';
+      const p2Avatar = sanitizeAvatar(body.player2Avatar, 1);
+      players.push({ name: p2Name, avatar: p2Avatar === hostAvatar ? AVATARS[1] : p2Avatar, token, wins: 0, streak: 0, safePicks: 0, alive: true, connected: true });
+    }
+
+    const room = {
+      code,
+      version: 1,
+      transitioning: false,
+      transitionLabel: null,
+      pack,
+      localMode,
+      turnTimerSeconds,
+      turnDeadline: null,
+      timeoutHandle: null,
+      status: localMode ? 'playing' : 'waiting',
+      turn: 0,
+      firstTurn: 0,
+      winners: [],
+      lastEliminated: null,
+      fatalOptionId: null,
+      lastPick: null,
+      round: 1,
+      players,
+      options,
+      usedKeys: new Set(),
+      recentSubjects: [],
+      lastEvent: localMode
+        ? `Pass & Play! ${players[0].avatar} ${players[0].name} goes first.`
+        : `${hostAvatar} ${playerName} opened the table! Waiting for friends (up to 5)...`,
+      lastReaction: null,
+      updatedAt: Date.now(),
+    };
+    recordUsed(room, options);
+    if (localMode) scheduleTurnTimeout(room);
+    rooms.set(code, room);
+    return sendJson(res, 201, { code, slot: 0, playerToken: token, localMode, room: serializeRoom(room) });
+  }
+
+  const roomMatch = pathname.match(/^\/api\/rooms\/([A-Z]{4,6})(?:\/(join|start|pick|rematch|react|leave|events))?$/i);
+  if (roomMatch) {
+    const code = roomMatch[1].toUpperCase();
+    const action = roomMatch[2] || '';
+    const room = rooms.get(code);
+    if (!room) return sendJson(res, 404, { error: 'Room not found or expired.' });
+
+    if (action === '' && req.method === 'GET') {
+      const token = url.searchParams.get('token') || '';
+      const mySlot = token ? room.players.findIndex((p) => p && p.token === token) : -1;
+      return sendJson(res, 200, { room: serializeRoom(room), validSession: mySlot !== -1, mySlot });
+    }
+
+    if (action === 'events' && req.method === 'GET') {
+      const token = url.searchParams.get('token') || '';
+      const slot = token ? room.players.findIndex((p) => p && p.token === token) : -1;
+      res._playerSlot = slot;
+
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      });
+      let set = sseClients.get(code);
+      if (!set) { set = new Set(); sseClients.set(code, set); }
+      set.add(res);
+
+      if (slot !== -1 && !room.localMode) {
+        const p = room.players[slot];
+        if (p._disconnectTimer) { clearTimeout(p._disconnectTimer); p._disconnectTimer = null; }
+        const wasOffline = p.connected === false;
+        p.connected = true;
+        if (wasOffline) {
+          room.lastEvent = `${p.avatar} ${p.name} reconnected.`;
+          bumpVersion(room);
+          broadcast(code);
+        }
+      }
+
+      res.write(`data: ${JSON.stringify(serializeRoom(room))}\n\n`);
+      const ping = setInterval(() => { try { res.write(': ping\n\n'); } catch {} }, 20000);
+      req.on('close', () => {
+        clearInterval(ping);
+        const s = sseClients.get(code);
+        if (s) s.delete(res);
+        if (slot !== -1 && !room.localMode && room.players[slot]) {
+          const stillOpen = s && Array.from(s).some((c) => c._playerSlot === slot);
+          if (!stillOpen) {
+            const p = room.players[slot];
+            if (p._disconnectTimer) clearTimeout(p._disconnectTimer);
+            p._disconnectTimer = setTimeout(() => {
+              p._disconnectTimer = null;
+              const liveSet = sseClients.get(code);
+              const reconnected = liveSet && Array.from(liveSet).some((c) => c._playerSlot === slot);
+              if (!reconnected && rooms.has(code)) {
+                p.connected = false;
+                room.lastEvent = `${p.avatar} ${p.name} left the table.`;
+                bumpVersion(room);
+                broadcast(code);
+              }
+            }, 3000);
+          }
+        }
+      });
+      return;
+    }
+
+    if (action === 'join' && req.method === 'POST') {
+      let body;
+      try { body = await readJsonBody(req); } catch (e) { return sendJson(res, 400, { error: e.message }); }
+      if (room.status !== 'waiting') return sendJson(res, 409, { error: 'This game has already started.' });
+      if (room.players.length >= MAX_PLAYERS) return sendJson(res, 409, { error: `Room is full (max ${MAX_PLAYERS} players).` });
+      const playerName = cleanText(body.playerName, 20) || `Player ${room.players.length + 1}`;
+      const avatar = sanitizeAvatar(body.avatar, room.players.length);
+      const token = makeToken();
+      const slot = room.players.length;
+      room.players.push({ name: playerName, avatar, token, wins: 0, streak: 0, safePicks: 0, alive: true, connected: true });
+      room.lastEvent = `${avatar} ${playerName} joined the table! (${room.players.length}/${MAX_PLAYERS})`;
+      bumpVersion(room);
+      broadcast(code);
+      return sendJson(res, 200, { code, slot, playerToken: token, room: serializeRoom(room) });
+    }
+
+    if (action === 'leave' && req.method === 'POST') {
+      let body;
+      try { body = await readJsonBody(req); } catch (e) { return sendJson(res, 400, { error: e.message }); }
+      const slot = room.players.findIndex((p) => p && p.token === body.playerToken);
+      if (slot === -1) return sendJson(res, 200, { ok: true });
+      const p = room.players[slot];
+      if (p._disconnectTimer) { clearTimeout(p._disconnectTimer); p._disconnectTimer = null; }
+      if (room.status === 'waiting' && slot > 0) {
+        room.players.splice(slot, 1);
+        room.lastEvent = `${p.avatar} ${p.name} left the lobby.`;
+      } else {
+        p.connected = false;
+        room.lastEvent = `${p.avatar} ${p.name} left the table.`;
+      }
+      bumpVersion(room);
+      broadcast(code);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (action === 'start' && req.method === 'POST') {
+      let body;
+      try { body = await readJsonBody(req); } catch (e) { return sendJson(res, 400, { error: e.message }); }
+      if (!room.players[0] || room.players[0].token !== body.playerToken) {
+        return sendJson(res, 403, { error: 'Only the host can start the game.' });
+      }
+      // Idempotent guard if host double-clicks Start
+      if (room.status === 'playing') return sendJson(res, 200, { alreadyStarted: true, room: serializeRoom(room) });
+      if (room.status !== 'waiting') return sendJson(res, 400, { error: 'Game already started.' });
+      if (room.players.length < 2) {
+        return sendJson(res, 400, { error: 'Need at least 2 players to start!' });
+      }
+      room.status = 'playing';
+      room.turn = 0;
+      room.firstTurn = 0;
+      room.fatalOptionId = null;
+      room.lastPick = null;
+      room.players.forEach((p) => { p.alive = true; p.safePicks = 0; });
+      const first = room.players[room.turn];
+      room.lastEvent = `Game on! ${first.avatar} ${first.name} goes first.`;
+      scheduleTurnTimeout(room);
+      bumpVersion(room);
+      broadcast(code);
+      return sendJson(res, 200, { room: serializeRoom(room) });
+    }
+
+    if (action === 'pick' && req.method === 'POST') {
+      let body;
+      try { body = await readJsonBody(req); } catch (e) { return sendJson(res, 400, { error: e.message }); }
+      if (room.status !== 'playing') return sendJson(res, 400, { error: 'Round is not active.' });
+      if (body.expectedRound !== undefined && Number(body.expectedRound) !== room.round) {
+        return sendJson(res, 200, { stale: true, room: serializeRoom(room) });
+      }
+      if (body.expectedTurn !== undefined && Number(body.expectedTurn) !== room.turn) {
+        return sendJson(res, 400, { error: 'Turn already moved on!', room: serializeRoom(room) });
+      }
+      let slot;
+      if (room.localMode) {
+        if (!room.players[0] || room.players[0].token !== body.playerToken) {
+          return sendJson(res, 403, { error: 'Not seated at this table.' });
+        }
+        slot = room.turn;
+      } else {
+        slot = room.players.findIndex((p) => p && p.token === body.playerToken);
+        if (slot === -1) return sendJson(res, 403, { error: 'Not seated at this table.' });
+        if (!room.players[slot].alive) return sendJson(res, 400, { error: 'You are out this round!' });
+        if (slot !== room.turn) return sendJson(res, 400, { error: 'Wait for your turn!' });
+      }
+      const option = room.options.find((o) => o.id === Number(body.optionId));
+      if (!option || option.pickedBy !== null) return sendJson(res, 400, { error: 'Already picked.', room: serializeRoom(room) });
+
+      option.pickedBy = slot;
+      const picker = room.players[slot];
+      room.lastPick = { optionId: option.id, slot, result: option.correct ? 'right' : 'wrong', text: option.text, ts: Date.now() };
+
+      if (!option.correct) {
+        room.fatalOptionId = option.id;
+        handleElimination(room, slot, `picked "${option.text}" — TRAP`);
+      } else {
+        picker.safePicks = (picker.safePicks || 0) + 1;
+        const remaining = room.options.filter((o) => o.correct && o.pickedBy === null).length;
+        if (remaining === 0) {
+          room.status = 'finished';
+          room.turnDeadline = null;
+          if (room.timeoutHandle) { clearTimeout(room.timeoutHandle); room.timeoutHandle = null; }
+          const survivors = getAliveSlots(room);
+          room.winners = survivors;
+          room.players.forEach((p, idx) => {
+            if (survivors.includes(idx)) { p.wins += 1; p.streak = (p.streak || 0) + 1; }
+            else { p.streak = 0; }
+          });
+          room.lastEvent = `All safe cards cleared! Survivors win!`;
+        } else {
+          room.turn = nextAliveSlot(room, slot);
+          const nextP = room.players[room.turn];
+          room.lastEvent = `${picker.avatar} ${picker.name} picked "${option.text}" — safe! Over to ${nextP.avatar} ${nextP.name}.`;
+          scheduleTurnTimeout(room);
+        }
+        bumpVersion(room);
+      }
+      broadcast(code);
+      return sendJson(res, 200, { room: serializeRoom(room) });
+    }
+
+    if (action === 'react' && req.method === 'POST') {
+      let body;
+      try { body = await readJsonBody(req); } catch (e) { return sendJson(res, 400, { error: e.message }); }
+      const allowed = ['😂', '🔥', '😱', '👏', '💀'];
+      const emoji = allowed.includes(body.emoji) ? body.emoji : null;
+      if (!emoji) return sendJson(res, 400, { error: 'Invalid reaction.' });
+      const slot = room.players.findIndex((p) => p && p.token === body.playerToken);
+      if (slot === -1) return sendJson(res, 403, { error: 'Not seated at this table.' });
+      room.lastReaction = { id: Date.now() + '-' + crypto.randomInt(1000, 9999), emoji, from: room.players[slot].name, avatar: room.players[slot].avatar };
+      bumpVersion(room);
+      broadcast(code);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (action === 'rematch' && req.method === 'POST') {
+      let body;
+      try { body = await readJsonBody(req); } catch (e) { return sendJson(res, 400, { error: e.message }); }
+      const slot = room.players.findIndex((p) => p && p.token === body.playerToken);
+      if (slot === -1) return sendJson(res, 403, { error: 'Not seated at this table.' });
+      if (room.players.length < 2) return sendJson(res, 400, { error: 'Need at least 2 players.' });
+
+      // Atomic idempotency guard: if two players click Next at the same time (or stale click),
+      // only the FIRST request deals the next round; the second sees the live transition/state.
+      if (room.transitioning) {
+        return sendJson(res, 200, { alreadyStarting: true, room: serializeRoom(room) });
+      }
+      if (body.expectedRound !== undefined && Number(body.expectedRound) !== room.round) {
+        return sendJson(res, 200, { alreadyStarting: true, room: serializeRoom(room) });
+      }
+      if (room.status !== 'finished') {
+        return sendJson(res, 200, { alreadyStarting: true, room: serializeRoom(room) });
+      }
+
+      const mode = body.mode || 'next';
+      const targetCat = body.category && ['movie', 'song', 'science'].includes(body.category) ? body.category : room.pack.category;
+      const targetGroup = body.groupKey || (targetCat === room.pack.category ? room.pack.groupKey : null);
+      const caller = room.players[slot];
+
+      room.transitioning = true;
+      room.transitionLabel = `${caller.avatar} ${caller.name} is dealing round ${room.round + 1}...`;
+      bumpVersion(room);
+      broadcast(code);
+
+      let nextPack;
+      try {
+        if (targetCat === 'science') {
+          const nextDeck = mode === 'same' && room.pack.category === 'science' ? room.pack.subjectName : null;
+          nextPack = await buildLiveSciencePack({ deckKey: nextDeck, usedKeys: room.usedKeys });
+        } else if (mode === 'same' && targetCat === room.pack.category && room.pack.subjectName) {
+          nextPack = targetCat === 'movie'
+            ? await buildLiveMoviePack({ groupKey: targetGroup || room.pack.groupKey, personName: room.pack.subjectName, usedKeys: room.usedKeys, recentSubjects: room.recentSubjects })
+            : await buildLiveSingerPack({ groupKey: targetGroup || room.pack.groupKey, artistName: room.pack.subjectName, usedKeys: room.usedKeys, recentSubjects: room.recentSubjects });
+        } else if (targetCat === 'movie') {
+          nextPack = await buildLiveMoviePack({ groupKey: targetGroup || 'tamil_actors', personName: '__random__', usedKeys: room.usedKeys, recentSubjects: room.recentSubjects });
+        } else {
+          nextPack = await buildLiveSingerPack({ groupKey: targetGroup || 'tamil_songs', artistName: '__random__', usedKeys: room.usedKeys, recentSubjects: room.recentSubjects });
+        }
+      } catch (e) {
+        room.transitioning = false;
+        room.transitionLabel = null;
+        bumpVersion(room);
+        broadcast(code);
+        return sendJson(res, 400, { error: e.message || 'Could not load next round.' });
+      }
+
+      room.pack = nextPack;
+      room.transitioning = false;
+      room.transitionLabel = null;
+      room.firstTurn = (room.firstTurn + 1) % room.players.length;
+      room.turn = room.firstTurn;
+      room.status = 'playing';
+      room.winners = [];
+      room.lastEliminated = null;
+      room.fatalOptionId = null;
+      room.lastPick = null;
+      room.round += 1;
+      room.players.forEach((p) => { p.alive = true; p.safePicks = 0; });
+      room.options = buildOptionsFromPack(room.pack);
+      recordUsed(room, room.options);
+      const first = room.players[room.turn];
+      room.lastEvent = `Round ${room.round}: ${room.pack.title}! ${first.avatar} ${first.name} starts.`;
+      scheduleTurnTimeout(room);
+      bumpVersion(room);
+      broadcast(code);
+      return sendJson(res, 200, { room: serializeRoom(room) });
+    }
+
+    return sendJson(res, 405, { error: 'Method not allowed.' });
+  }
+
+  if (pathname === '/' || pathname === '/index.html') {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+    res.end(indexHtml);
+    return;
+  }
+
+  res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+  res.end('Table not found.');
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`puzzles table party (up to 5 players) ready at http://localhost:${PORT}`);
+});

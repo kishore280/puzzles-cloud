@@ -1,0 +1,12 @@
+{
+  "name": "puzzles-cloud",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Quick, cozy brain teasers you can play right in your browser.",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
