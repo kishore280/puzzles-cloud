@@ -2521,7 +2521,7 @@ const server = http.createServer(async (req, res) => {
     if (action === 'react' && req.method === 'POST') {
       let body;
       try { body = await readJsonBody(req); } catch (e) { return sendJson(res, 400, { error: e.message }); }
-      const allowed = ['😂', '🔥', '😱', '👏', '💀', '💣', 'LOL', 'LMAO', 'HAHA', 'SUS', 'RIP', 'NO CAP', 'BRO', 'GG'];
+      const allowed = ['😂', '🔥', '😱', '👏', '💀', '💣', 'LOL', 'LMAO', 'HAHA', 'SUS', 'RIP', 'MASS', 'AYYO', 'BRO', 'GG'];
       const emoji = allowed.includes(body.emoji) ? body.emoji : null;
       if (!emoji) return sendJson(res, 400, { error: 'Invalid reaction.' });
       const slot = room.players.findIndex((p) => p && p.token === body.playerToken);
